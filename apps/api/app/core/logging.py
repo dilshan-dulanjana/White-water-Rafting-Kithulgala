@@ -36,3 +36,4 @@ def configure_logging() -> None:
     # Quiet noisy libraries in production
     for noisy in ("pymongo", "motor", "beanie", "celery"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+

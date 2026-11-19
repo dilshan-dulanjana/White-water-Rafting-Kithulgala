@@ -66,3 +66,4 @@ def _to_out(booking: object) -> BookingOut:
         payment_status=booking.payment_status,  # type: ignore[attr-defined]
         created_at=booking.created_at.isoformat(),  # type: ignore[attr-defined]
     )
+

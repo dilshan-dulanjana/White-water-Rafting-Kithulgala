@@ -91,3 +91,4 @@ def verify_otp(otp: str, stored_hash: str) -> bool:
 # ── Secure random token (for revalidation secrets etc.) ──────────────────────
 def generate_token(nbytes: int = 32) -> str:
     return secrets.token_urlsafe(nbytes)
+

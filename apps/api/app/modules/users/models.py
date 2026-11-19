@@ -52,3 +52,4 @@ class Session(Document):
 
     class Settings:
         name = "sessions"
+

@@ -77,3 +77,4 @@ class EmailVerification(Document):
 
     class Settings:
         name = "email_verifications"
+

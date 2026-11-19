@@ -18,3 +18,4 @@ def get_email_adapter() -> EmailPort:
     # Default: console (development)
     from app.adapters.email.console import ConsoleEmailAdapter
     return ConsoleEmailAdapter()
+

@@ -27,3 +27,4 @@ async def log_action(
         ip=ip,
     )
     await entry.insert()
+

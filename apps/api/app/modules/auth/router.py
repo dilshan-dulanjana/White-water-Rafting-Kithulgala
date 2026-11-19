@@ -38,3 +38,4 @@ async def request_password_reset() -> dict:
 @router.post("/password-reset/confirm")
 async def confirm_password_reset() -> dict:
     return {"message": "Not implemented yet"}
+

@@ -45,3 +45,4 @@ class SiteSettings(Document):
 
     class Settings:
         name = "settings"
+

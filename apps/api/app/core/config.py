@@ -97,3 +97,4 @@ def get_settings() -> Settings:
 
 # Module-level singleton – import this everywhere.
 settings: Settings = get_settings()
+

@@ -62,3 +62,4 @@ async def init_beanie_db() -> None:
         ],
     )
     logger.info("Beanie initialised successfully.")
+

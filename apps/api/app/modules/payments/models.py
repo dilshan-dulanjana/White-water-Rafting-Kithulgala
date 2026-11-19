@@ -24,3 +24,4 @@ class Payment(Document):
 
     class Settings:
         name = "payments"
+

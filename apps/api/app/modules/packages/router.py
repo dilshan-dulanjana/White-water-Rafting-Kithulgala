@@ -28,3 +28,4 @@ async def get_package(slug: str) -> dict:
         "exclusions": p.exclusions, "itinerary": p.itinerary, "images": p.images,
         "youtube_urls": p.youtube_urls, "seo": p.seo,
     }
+

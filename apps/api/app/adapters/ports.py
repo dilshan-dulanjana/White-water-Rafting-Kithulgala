@@ -72,3 +72,4 @@ class PaymentPort(ABC):
 class AIPort(ABC):
     @abstractmethod
     async def chat(self, messages: list[dict[str, str]]) -> str: ...
+

@@ -55,3 +55,4 @@ class WhatsAppAdapter(WhatsAppPort):
         if message:
             return f"https://wa.me/{clean}?text={quote(message)}"
         return f"https://wa.me/{clean}"
+

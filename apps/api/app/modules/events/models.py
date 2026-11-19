@@ -58,3 +58,4 @@ class PromoCode(Document):
 
     class Settings:
         name = "promo_codes"
+

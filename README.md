@@ -78,3 +78,4 @@ See [AGENTS.md](./AGENTS.md).
 
 ## License
 Proprietary – all rights reserved.
+

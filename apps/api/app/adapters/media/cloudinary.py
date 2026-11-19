@@ -44,3 +44,4 @@ class CloudinaryMediaAdapter(MediaPort):
                     "signature": signature,
                 },
             )
+

@@ -15,3 +15,4 @@ os.environ.setdefault("CLOUDINARY_CLOUD_NAME", "demo")
 os.environ.setdefault("CLOUDINARY_API_KEY", "123")
 os.environ.setdefault("CLOUDINARY_API_SECRET", "abc")
 os.environ.setdefault("REVALIDATE_SECRET", "test_revalidate_secret_32_chars!!")
+

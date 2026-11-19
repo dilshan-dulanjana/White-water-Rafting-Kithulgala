@@ -60,3 +60,4 @@ class Review(Document):
 
     class Settings:
         name = "reviews"
+

@@ -57,3 +57,4 @@ def rate_limit(
             raise RateLimitError()
 
     return dependency
+

@@ -21,3 +21,4 @@ class Video(Document):
 
     class Settings:
         name = "videos"
+

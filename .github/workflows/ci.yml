@@ -79,3 +79,4 @@ jobs:
           python-version: "3.12"
       - run: pip install pip-audit uv
       - run: uv pip install --no-cache -e . && pip-audit
+

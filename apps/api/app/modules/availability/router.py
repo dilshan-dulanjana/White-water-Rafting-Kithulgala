@@ -26,3 +26,4 @@ async def get_availability(package_id: str, start_date: date, end_date: date) ->
         }
         for s in slots
     ]
+

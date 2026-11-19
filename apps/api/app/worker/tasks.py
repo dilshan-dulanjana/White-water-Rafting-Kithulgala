@@ -154,3 +154,4 @@ def expire_stale_bookings() -> None:
                 logger.error("Failed to expire booking %s: %s", booking.reference, exc)
 
     _run_async(_expire())
+

@@ -25,3 +25,4 @@ class Message(Document):
         indexes = [
             [("customer_id", 1), ("timestamp", -1)],
         ]
+

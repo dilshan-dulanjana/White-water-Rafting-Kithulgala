@@ -154,3 +154,4 @@ class TestPasswordHashing:
         h1 = hash_password("test123")
         h2 = hash_password("test123")
         assert h1 != h2
+

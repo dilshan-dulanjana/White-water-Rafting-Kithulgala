@@ -124,3 +124,4 @@ class SlotInventory(Document):
         indexes = [
             [("package_id", 1), ("date", 1), ("slot", 1)],  # unique enforced at app level
         ]
+

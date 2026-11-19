@@ -44,3 +44,4 @@ class Consent(Document):
         indexes = [
             [("customer_id", 1), ("channel", 1), ("timestamp", -1)],
         ]
+

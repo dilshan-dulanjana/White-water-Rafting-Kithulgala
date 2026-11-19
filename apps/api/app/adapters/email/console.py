@@ -19,3 +19,4 @@ class ConsoleEmailAdapter(EmailPort):
             message.subject,
             message.text or message.html,
         )
+

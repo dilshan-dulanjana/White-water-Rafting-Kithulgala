@@ -30,3 +30,4 @@ class AuditLog(Document):
             [("resource_type", 1), ("resource_id", 1)],
             [("actor_id", 1)],
         ]
+

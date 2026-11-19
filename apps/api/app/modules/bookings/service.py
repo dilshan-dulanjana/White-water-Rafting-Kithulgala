@@ -360,3 +360,4 @@ async def get_booking_by_ref(reference: str) -> Booking:
     if booking is None:
         raise NotFoundError("Booking not found")
     return booking
+
