@@ -40,6 +40,7 @@ services:
     environment:
       MONGODB_URI: mongodb://mongo:27017
       REDIS_URL: redis://redis:6379/0
+      WEB_REVALIDATE_URL: http://web:3000/api/revalidate
     depends_on:
       mongo:
         condition: service_healthy
@@ -60,6 +61,7 @@ services:
     environment:
       MONGODB_URI: mongodb://mongo:27017
       REDIS_URL: redis://redis:6379/0
+      WEB_REVALIDATE_URL: http://web:3000/api/revalidate
     depends_on:
       mongo:
         condition: service_healthy
@@ -75,33 +77,37 @@ services:
       - "8025:8025"   # Web UI
       - "1025:1025"   # SMTP
 
-  # ── Next.js public website ────────────────────────────────────────────────
+  # ── Next.js public website (sibling folder) ───────────────────────────────
   web:
     build:
-      context: ./apps/web
+      context: ../kithulgala-rafting-frontend
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+        NEXT_PUBLIC_ADMIN_URL: http://localhost:3001
     restart: unless-stopped
     ports:
       - "3000:3000"
     env_file:
       - .env
     environment:
-      NEXT_PUBLIC_API_URL: http://api:8000/api/v1
+      API_INTERNAL_URL: http://api:8000/api/v1
+      NEXT_PUBLIC_SITE_URL: http://localhost:3000
     depends_on:
       - api
 
-  # ── Next.js admin dashboard ───────────────────────────────────────────────
+  # ── Next.js admin dashboard PWA (sibling folder) ──────────────────────────
   admin:
     build:
-      context: ./apps/admin
+      context: ../kithulgala-rafting-admin
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+        NEXT_PUBLIC_SITE_URL: http://localhost:3000
     restart: unless-stopped
     ports:
       - "3001:3001"
-    env_file:
-      - .env
     environment:
-      NEXT_PUBLIC_API_URL: http://api:8000/api/v1
       PORT: "3001"
     depends_on:
       - api
