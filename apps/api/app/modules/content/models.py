@@ -34,8 +34,20 @@ class Post(Document):
         name = "posts"
 
 
+class PageSection(Document):
+    """CMS document controlling one section of the public landing page."""
+    key: Indexed(str, unique=True)  # type: ignore[valid-type]
+    data: dict = Field(default_factory=dict)
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_by: str = ""
+
+    class Settings:
+        name = "page_sections"
+
+
 class Faq(Document):
     question: str
+    answer: str = ""
     answer_html: str = ""
     category: str = "general"
     order: int = 0

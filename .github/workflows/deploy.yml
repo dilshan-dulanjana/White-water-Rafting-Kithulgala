@@ -1,0 +1,58 @@
+name: Deploy API (CD)
+
+# Runs automatically on every push to main, or manually via the "Run workflow" button in GitHub.
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+# Grant GITHUB_TOKEN permission to push container images to GitHub Container Registry (ghcr.io).
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  # Step 1: Build and push the Docker image to GHCR.
+  build-and-push:
+    name: Build & Push API Image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image (tagged with commit SHA + latest)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./apps/api
+          file: ./apps/api/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/kithulgala-api:${{ github.sha }}
+            ghcr.io/${{ github.repository_owner }}/kithulgala-api:latest
+
+  # Step 2: SSH into your VPS and pull + restart the api and worker containers.
+  deploy:
+    name: Deploy to Production VPS
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -e
+            cd /opt/kithulgala
+            docker compose pull api worker
+            docker compose up -d api worker
+            docker image prune -f

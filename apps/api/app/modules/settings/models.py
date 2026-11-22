@@ -17,6 +17,7 @@ class SiteSettings(Document):
     phone_number: str = ""
     email: str = ""
     address: str = ""
+    google_maps_url: str = ""
 
     # SEO overrides
     seo_title: str = ""

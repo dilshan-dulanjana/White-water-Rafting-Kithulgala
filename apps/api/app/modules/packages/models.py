@@ -95,6 +95,7 @@ class Package(Document):
     youtube_urls: list[str] = []
     seo: dict = Field(default_factory=dict)  # SEOMeta
     status: PackageStatus = PackageStatus.DRAFT
+    order: int = 0
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 

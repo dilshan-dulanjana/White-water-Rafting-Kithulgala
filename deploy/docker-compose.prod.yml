@@ -1,0 +1,105 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# PRODUCTION stack – lives on the VPS at /opt/kithulgala/docker-compose.yml
+#
+# Nothing is BUILT here. GitHub Actions builds each app, pushes the image to
+# GitHub Container Registry (ghcr.io), then SSHes in and runs
+#   docker compose pull <service> && docker compose up -d <service>
+#
+# Traffic:  Internet ──443──▶ caddy ──▶ web:3000 | admin:3001 | api:8000
+# Only caddy publishes ports. Everything else is on the private "internal" network.
+# MongoDB = MongoDB Atlas (managed, backed up) – set MONGODB_URI in .env
+# ─────────────────────────────────────────────────────────────────────────────
+name: kithulgala
+
+x-restart: &restart
+  restart: unless-stopped
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }   # stop logs from filling the disk
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    <<: [*restart, *logging]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"          # HTTP/3
+    environment:
+      WEB_DOMAIN: ${WEB_DOMAIN}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN}
+      API_DOMAIN: ${API_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data        # TLS certificates – keep this volume!
+      - caddy-config:/config
+    depends_on: [web, admin, api]
+    networks: [internal]
+
+  api:
+    image: ghcr.io/${GHCR_OWNER}/kithulgala-api:${API_TAG:-latest}
+    <<: [*restart, *logging]
+    env_file: .env
+    environment:
+      ENVIRONMENT: production
+      REDIS_URL: redis://redis:6379/0
+      WEB_REVALIDATE_URL: http://web:3000/api/revalidate   # internal Docker DNS
+    depends_on:
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/healthz').status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks: [internal]
+
+  worker:
+    image: ghcr.io/${GHCR_OWNER}/kithulgala-api:${API_TAG:-latest}
+    <<: [*restart, *logging]
+    env_file: .env
+    environment:
+      ENVIRONMENT: production
+      REDIS_URL: redis://redis:6379/0
+    command: celery -A app.worker.celery_app worker --beat --loglevel=info
+    depends_on:
+      redis: { condition: service_healthy }
+    networks: [internal]
+
+  redis:
+    image: redis:7-alpine
+    <<: [*restart, *logging]
+    command: redis-server --appendonly yes
+    volumes: [redis-data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks: [internal]
+
+  web:
+    image: ghcr.io/${GHCR_OWNER}/kithulgala-web:${WEB_TAG:-latest}
+    <<: [*restart, *logging]
+    environment:
+      API_INTERNAL_URL: http://api:8000/api/v1   # server-side fetches stay inside Docker
+      REVALIDATE_SECRET: ${REVALIDATE_SECRET}
+      NEXT_PUBLIC_SITE_URL: https://${WEB_DOMAIN}
+    depends_on: [api]
+    networks: [internal]
+
+  admin:
+    image: ghcr.io/${GHCR_OWNER}/kithulgala-admin:${ADMIN_TAG:-latest}
+    <<: [*restart, *logging]
+    depends_on: [api]
+    networks: [internal]
+
+networks:
+  internal:
+
+volumes:
+  caddy-data:
+  caddy-config:
+  redis-data:

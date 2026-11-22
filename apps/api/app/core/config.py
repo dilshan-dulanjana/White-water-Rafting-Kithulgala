@@ -51,7 +51,9 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_DAYS: int = 14
     OTP_PEPPER: str
     FIELD_ENCRYPTION_KEY: str  # 32-byte hex or base64
-    COOKIE_DOMAIN: str = "localhost"
+    COOKIE_DOMAIN: str = ""
+    COOKIE_SECURE: bool = False
+    COOKIE_SAMESITE: str = "lax"
 
     # ── Cloudinary ────────────────────────────────────────────────────────────
     CLOUDINARY_CLOUD_NAME: str
@@ -79,6 +81,7 @@ class Settings(BaseSettings):
     # ── Next.js ISR revalidation ──────────────────────────────────────────────
     REVALIDATE_SECRET: str
     WEB_INTERNAL_URL: str = "http://web:3000"
+    WEB_REVALIDATE_URL: str = ""
 
     # ── Analytics ─────────────────────────────────────────────────────────────
     GA_MEASUREMENT_ID: str = ""

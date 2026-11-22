@@ -18,6 +18,7 @@ class Media(Document):
     alt: str = ""
     caption: str = ""
     folder: str = "general"
+    order: int = 0
     uploaded_by: str = ""
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 

@@ -31,6 +31,7 @@ class Event(Document):
     end_date: date
     discount_type: DiscountType = DiscountType.PERCENT
     discount_value: float = 0.0
+    promo_code: str = ""
     package_ids: list[str] = []
     show_on_home: bool = False
     status: EventStatus = EventStatus.ACTIVE

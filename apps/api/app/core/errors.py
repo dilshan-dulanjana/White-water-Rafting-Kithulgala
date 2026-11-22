@@ -57,7 +57,7 @@ def install_exception_handlers(app: FastAPI) -> None:
     async def handle_app_error(request: Request, exc: AppError) -> JSONResponse:
         return JSONResponse(
             status_code=exc.status_code,
-            content={"error": exc.message},
+            content={"detail": exc.message, "error": exc.message},
         )
 
     @app.exception_handler(ValidationError)

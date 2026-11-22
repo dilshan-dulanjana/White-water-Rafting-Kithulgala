@@ -1,10 +1,21 @@
-"""Stub router for admin_auth – full implementation in a future task."""
+"""Admin auth router – current authenticated user info."""
 from __future__ import annotations
-from fastapi import APIRouter
 
-router = APIRouter(prefix="/", tags=["admin-auth"])
+from typing import Any
+
+from fastapi import APIRouter, Depends
+
+from app.core.deps import get_current_user
+from app.modules.users.models import User
+
+router = APIRouter(tags=["admin-auth"])
 
 
-@router.get("")
-async def list_admin_auth() -> list[dict]:
-    return []
+@router.get("/me")
+async def get_me(user: User = Depends(get_current_user)) -> dict[str, Any]:
+    return {
+        "id": str(user.id),
+        "name": user.name,
+        "email": str(user.email),
+        "role": user.role.value,
+    }

@@ -19,7 +19,7 @@ from app.modules.customers.models import Customer, Consent
 from app.modules.events.models import Event, PromoCode
 from app.modules.media.models import Media
 from app.modules.videos.models import Video
-from app.modules.content.models import Post, Faq, Review
+from app.modules.content.models import PageSection, Post, Faq, Review
 from app.modules.settings.models import SiteSettings
 from app.modules.audit.models import AuditLog
 from app.modules.notifier.models import Message
@@ -52,6 +52,7 @@ async def init_beanie_db() -> None:
             PromoCode,
             Media,
             Video,
+            PageSection,
             Post,
             Faq,
             Review,

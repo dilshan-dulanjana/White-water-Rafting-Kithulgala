@@ -118,7 +118,15 @@ def create_app() -> FastAPI:
 
     @app.get("/readyz", tags=["health"], summary="Readiness probe")
     async def readyz() -> dict[str, str]:
-        # TODO: ping Mongo and Redis for a true readiness check
+        from fastapi import HTTPException
+        from app.db.init import _client
+
+        if _client is None:
+            raise HTTPException(status_code=503, detail="Database not initialised")
+        try:
+            await _client.admin.command("ping")
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=503, detail="Database unavailable") from exc
         return {"status": "ok"}
 
     return app
