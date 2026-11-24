@@ -8,7 +8,7 @@ from enum import StrEnum
 from typing import Optional
 
 from beanie import Document, Indexed
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 
 class PackageStatus(StrEnum):
@@ -34,27 +34,27 @@ class AgeGroup(StrEnum):
     CHILD = "CHILD"
 
 
-class PricingTier(Field):  # type: ignore[misc]
+class PricingTier(BaseModel):
     audience: AudienceType
     age_group: AgeGroup
     currency: str  # ISO 4217
     amount: int  # minor units (e.g. cents / LKR)
 
 
-class SeasonalPricing(Field):  # type: ignore[misc]
+class SeasonalPricing(BaseModel):
     name: str
     start_month: int
     end_month: int
     multiplier: float = 1.0
 
 
-class ImageRef(Field):  # type: ignore[misc]
+class ImageRef(BaseModel):
     media_id: str
     url: str
     alt: str = ""
 
 
-class SEOMeta(Field):  # type: ignore[misc]
+class SEOMeta(BaseModel):
     title: str = ""
     description: str = ""
     keywords: str = ""

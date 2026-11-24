@@ -35,7 +35,7 @@ _client: AsyncIOMotorClient | None = None  # type: ignore[type-arg]
 
 async def init_beanie_db() -> None:
     global _client
-    logger.info("Connecting to MongoDB: %s", settings.MONGODB_URI)
+    logger.info("Connecting to MongoDB database: %s", settings.MONGODB_DB_NAME)
     _client = AsyncIOMotorClient(settings.MONGODB_URI)
 
     await init_beanie(

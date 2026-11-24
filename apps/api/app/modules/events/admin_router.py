@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 from beanie import PydanticObjectId
-from fastapi import APIRouter, Depends, status
+from fastapi import Response, APIRouter, Depends, status
 from pydantic import BaseModel, Field
 from slugify import slugify
 
@@ -95,7 +95,7 @@ async def admin_update_event(
     return serialize_event(event)
 
 
-@router.delete("/{event_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{event_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response, response_model=None)
 async def admin_delete_event(
     event_id: str, user: User = Depends(require_roles(*CONTENT_ROLES))
 ) -> None:

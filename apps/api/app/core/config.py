@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from pydantic import AnyHttpUrl, field_validator
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -27,9 +27,9 @@ class Settings(BaseSettings):
     SITE_DEFAULT_KEYWORDS: str = "rafting sri lanka,kithulgala rafting,adventure sri lanka"
     SITE_OG_IMAGE: str = ""
     DEFAULT_LOCALE: str = "en"
-    CORS_ORIGINS: list[str] = ["http://localhost:3000", "http://localhost:3001"]
+    CORS_ORIGINS: str | list[str] = "http://localhost:3000,http://localhost:3001"
 
-    @field_validator("CORS_ORIGINS", mode="before")
+    @field_validator("CORS_ORIGINS", mode="after")
     @classmethod
     def _split_origins(cls, v: str | list[str]) -> list[str]:
         """Accept comma-separated string or list."""

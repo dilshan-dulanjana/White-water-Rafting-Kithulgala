@@ -5,7 +5,7 @@ from datetime import date
 from typing import Any
 
 from beanie import PydanticObjectId
-from fastapi import APIRouter, Depends, status
+from fastapi import Response, APIRouter, Depends, status
 from pydantic import BaseModel
 
 from app.core.deps import BOOKING_ROLES, require_roles
@@ -69,7 +69,7 @@ async def create_blocked_slot(
     }
 
 
-@router.delete("/blocked/{block_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/blocked/{block_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response, response_model=None)
 async def delete_blocked_slot(
     block_id: str,
     user: User = Depends(require_roles(*BOOKING_ROLES)),

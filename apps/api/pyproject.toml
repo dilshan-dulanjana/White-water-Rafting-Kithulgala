@@ -11,7 +11,7 @@ dependencies = [
     "beanie==1.27.0",
     "motor==3.6.0",
     # Validation & settings
-    "pydantic==2.10.3",
+    "pydantic[email]==2.10.3",
     "pydantic-settings==2.6.1",
     # Auth
     "PyJWT==2.10.0",

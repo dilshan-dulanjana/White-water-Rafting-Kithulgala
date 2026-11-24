@@ -6,7 +6,7 @@ from typing import Any
 
 import nh3
 from beanie import PydanticObjectId
-from fastapi import APIRouter, Depends, status
+from fastapi import Response, APIRouter, Depends, status
 from pydantic import BaseModel, Field
 from slugify import slugify
 
@@ -126,7 +126,7 @@ async def admin_update_package(
     return serialize_package(pkg)
 
 
-@router.delete("/{package_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{package_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response, response_model=None)
 async def admin_delete_package(
     package_id: str, user: User = Depends(require_roles(*CONTENT_ROLES))
 ) -> None:

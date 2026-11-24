@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime
 from typing import Any, Literal
 
 from beanie import PydanticObjectId
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import Response, APIRouter, Depends, Request, status
 from pydantic import BaseModel, Field
 
 from app.core.errors import AppError, ConflictError
@@ -200,7 +200,7 @@ async def verify_email(
     return _to_out(booking)
 
 
-@router.post("/{booking_id}/resend-otp", status_code=status.HTTP_204_NO_CONTENT)
+@router.post("/{booking_id}/resend-otp", status_code=status.HTTP_204_NO_CONTENT, response_class=Response, response_model=None)
 async def resend_otp(
     booking_id: str,
     _: None = Depends(_otp_limiter),

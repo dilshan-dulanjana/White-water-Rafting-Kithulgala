@@ -6,7 +6,7 @@ from typing import Any
 
 import nh3
 from beanie import PydanticObjectId
-from fastapi import APIRouter, Depends, status
+from fastapi import Response, APIRouter, Depends, status
 from pydantic import BaseModel, Field
 from slugify import slugify
 
@@ -145,7 +145,7 @@ async def admin_update_faq(
     return _faq_out(faq)
 
 
-@router.delete("/faqs/{faq_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/faqs/{faq_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response, response_model=None)
 async def admin_delete_faq(
     faq_id: str, user: User = Depends(require_roles(*CONTENT_ROLES))
 ) -> None:
@@ -230,7 +230,7 @@ async def admin_update_review(
     return _review_out(review)
 
 
-@router.delete("/reviews/{review_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/reviews/{review_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response, response_model=None)
 async def admin_delete_review(
     review_id: str, user: User = Depends(require_roles(*CONTENT_ROLES))
 ) -> None:
@@ -343,7 +343,7 @@ async def admin_update_post(
     return _post_out(post)
 
 
-@router.delete("/posts/{post_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/posts/{post_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response, response_model=None)
 async def admin_delete_post(
     post_id: str, user: User = Depends(require_roles(*CONTENT_ROLES))
 ) -> None:

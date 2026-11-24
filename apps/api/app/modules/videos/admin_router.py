@@ -5,7 +5,7 @@ import re
 from typing import Any
 
 from beanie import PydanticObjectId
-from fastapi import APIRouter, Depends, status
+from fastapi import Response, APIRouter, Depends, status
 from pydantic import BaseModel, Field
 
 from app.core.deps import CONTENT_ROLES, require_roles, trigger_revalidation
@@ -58,7 +58,7 @@ async def admin_create_video(
     return serialize_video(v)
 
 
-@router.delete("/{video_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{video_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response, response_model=None)
 async def admin_delete_video(
     video_id: str, user: User = Depends(require_roles(*CONTENT_ROLES))
 ) -> None:

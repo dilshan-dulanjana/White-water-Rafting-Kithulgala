@@ -5,7 +5,7 @@ from typing import Any
 
 import httpx
 from beanie import PydanticObjectId
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from fastapi import Response, APIRouter, Depends, File, Form, Query, UploadFile, status
 from pydantic import BaseModel, Field
 
 from app.adapters.media.cloudinary import CloudinaryMediaAdapter
@@ -130,7 +130,7 @@ async def admin_update_media(
     return serialize_media(media)
 
 
-@router.delete("/{media_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{media_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response, response_model=None)
 async def admin_delete_media(
     media_id: str,
     user: User = Depends(require_roles(*CONTENT_ROLES)),
