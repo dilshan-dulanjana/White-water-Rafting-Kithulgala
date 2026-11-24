@@ -14,6 +14,8 @@ from app.core.config import settings
 # ── Import every Beanie Document model ───────────────────────────────────────
 from app.modules.users.models import User, Session
 from app.modules.packages.models import Package, Category, SlotInventory
+from app.modules.activities.models import Activity
+from app.modules.availability.models import BlockedSlot
 from app.modules.bookings.models import Booking, EmailVerification
 from app.modules.customers.models import Customer, Consent
 from app.modules.events.models import Event, PromoCode
@@ -44,6 +46,8 @@ async def init_beanie_db() -> None:
             Package,
             Category,
             SlotInventory,
+            Activity,
+            BlockedSlot,
             Booking,
             EmailVerification,
             Customer,

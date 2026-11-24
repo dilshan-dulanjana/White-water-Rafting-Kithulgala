@@ -38,8 +38,8 @@ services:
     env_file:
       - .env
     environment:
-      MONGODB_URI: mongodb://mongo:27017
-      REDIS_URL: redis://redis:6379/0
+      MONGODB_URI: ${MONGODB_URI:-mongodb://mongo:27017}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       WEB_REVALIDATE_URL: http://web:3000/api/revalidate
     depends_on:
       mongo:
@@ -59,8 +59,8 @@ services:
     env_file:
       - .env
     environment:
-      MONGODB_URI: mongodb://mongo:27017
-      REDIS_URL: redis://redis:6379/0
+      MONGODB_URI: ${MONGODB_URI:-mongodb://mongo:27017}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       WEB_REVALIDATE_URL: http://web:3000/api/revalidate
     depends_on:
       mongo:

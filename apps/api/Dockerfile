@@ -10,7 +10,7 @@ RUN pip install --no-cache-dir uv==0.4.30
 
 COPY pyproject.toml .
 RUN uv venv .venv && \
-    uv pip install --no-cache --project . .
+    uv pip install --no-cache -r pyproject.toml
 
 FROM python:3.12-slim AS runtime
 

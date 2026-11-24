@@ -17,6 +17,8 @@ from app.db.init import init_beanie_db
 
 # ── Routers (public) ─────────────────────────────────────────────────────────
 from app.modules.auth.router import router as auth_router
+from app.modules.customers.auth_router import router as customer_auth_router
+from app.modules.activities.router import router as activities_router
 from app.modules.packages.router import router as packages_router
 from app.modules.categories.router import router as categories_router
 from app.modules.availability.router import router as availability_router
@@ -29,6 +31,7 @@ from app.modules.settings.router import router as site_settings_router
 
 # ── Routers (admin) ───────────────────────────────────────────────────────────
 from app.modules.auth.admin_router import router as admin_auth_router
+from app.modules.activities.admin_router import router as admin_activities_router
 from app.modules.packages.admin_router import router as admin_packages_router
 from app.modules.categories.admin_router import router as admin_categories_router
 from app.modules.availability.admin_router import router as admin_availability_router
@@ -81,6 +84,8 @@ def create_app() -> FastAPI:
     # ── Public API routes ─────────────────────────────────────────────────────
     PREFIX = "/api/v1"
     app.include_router(auth_router, prefix=PREFIX)
+    app.include_router(customer_auth_router, prefix=PREFIX)
+    app.include_router(activities_router, prefix=PREFIX)
     app.include_router(packages_router, prefix=PREFIX)
     app.include_router(categories_router, prefix=PREFIX)
     app.include_router(availability_router, prefix=PREFIX)
@@ -94,6 +99,7 @@ def create_app() -> FastAPI:
     # ── Admin API routes ──────────────────────────────────────────────────────
     ADMIN_PREFIX = "/api/v1/admin"
     app.include_router(admin_auth_router, prefix=ADMIN_PREFIX)
+    app.include_router(admin_activities_router, prefix=ADMIN_PREFIX)
     app.include_router(admin_packages_router, prefix=ADMIN_PREFIX)
     app.include_router(admin_categories_router, prefix=ADMIN_PREFIX)
     app.include_router(admin_availability_router, prefix=ADMIN_PREFIX)

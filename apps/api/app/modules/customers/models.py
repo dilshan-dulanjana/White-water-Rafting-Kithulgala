@@ -13,6 +13,8 @@ from pydantic import EmailStr, Field
 class Customer(Document):
     name: str
     email: Indexed(EmailStr, unique=True)  # type: ignore[valid-type]
+    password_hash: str = ""
+    phone: str = ""
     whatsapp: Optional[str] = None  # E.164 format e.g. +94770000000
     country: str = ""
     is_local: bool = False
