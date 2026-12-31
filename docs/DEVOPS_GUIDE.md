@@ -76,6 +76,16 @@ dc exec api python -m app.scripts.create_admin --email you@example.com --name "Y
 
 Sign in at the admin address, turn on your sign-in code, and create the Admin's account under Staff.
 
+### Show it to the client, then launch
+
+`SITE_MODE=preview` in `.env` asks search engines not to list the website while it has sample content. It is not a lock: anyone with the address can open the site.
+
+On launch day, set `SITE_MODE=live` and run `dc up -d`. Check both states from your computer. In preview this prints `x-robots-tag: noindex, nofollow`; when live it prints nothing:
+
+```bash
+curl -sI https://www.example.com | grep -i x-robots-tag
+```
+
 ## 5. Day to day
 
 | I want to | Command, in `/opt/kithulgala` |
