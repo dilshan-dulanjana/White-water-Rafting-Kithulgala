@@ -1,94 +1,93 @@
-"""
-JWT + cookie helpers, Argon2id password hashing, OTP generation.
-All secrets come from settings – nothing is hard-coded.
-"""
+"""Password hashing, access tokens, random tokens and field encryption."""
+
 from __future__ import annotations
 
+import base64
 import hashlib
-import hmac
-import logging
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 import jwt
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
+from argon2.exceptions import InvalidHashError, VerificationError
+from cryptography.fernet import Fernet, InvalidToken
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
 
-logger = logging.getLogger(__name__)
+TokenKind = Literal["staff", "customer", "mfa"]
+_ALGORITHM = "HS256"
 
-# ── Argon2id password hashing ─────────────────────────────────────────────────
-# time_cost=3, memory_cost=65536 (64 MB), parallelism=4 are OWASP-recommended defaults.
+# Argon2id, 64 MB memory, 3 passes – at or above the OWASP recommendation.
 _ph = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
+# Verified against when the account does not exist, so response time does not reveal
+# which email addresses are registered.
+_DUMMY_HASH = _ph.hash(secrets.token_urlsafe(16))
 
 
-def hash_password(plain: str) -> str:
-    return _ph.hash(plain)
-
-
-def verify_password(plain: str, hashed: str) -> bool:
+def _verify(plain: str, hashed: str) -> bool:
     try:
         return _ph.verify(hashed, plain)
-    except VerifyMismatchError:
+    except (VerificationError, InvalidHashError):
         return False
+
+
+async def hash_password(plain: str) -> str:
+    # Argon2 is deliberately slow; a worker thread keeps the event loop free.
+    return await run_in_threadpool(_ph.hash, plain)
+
+
+async def verify_password(plain: str, hashed: str | None) -> bool:
+    matches = await run_in_threadpool(_verify, plain, hashed or _DUMMY_HASH)
+    return matches and bool(hashed)
 
 
 def password_needs_rehash(hashed: str) -> bool:
     return _ph.check_needs_rehash(hashed)
 
 
-# ── JWT ───────────────────────────────────────────────────────────────────────
-_ALGORITHM = "HS256"
+def create_token(subject: str, kind: TokenKind, minutes: int | None = None) -> str:
+    now = datetime.now(UTC)
+    claims = {
+        "sub": subject,
+        "typ": kind,
+        "iat": now,
+        "exp": now + timedelta(minutes=minutes or settings.ACCESS_TOKEN_MINUTES),
+    }
+    return jwt.encode(claims, settings.JWT_ACCESS_SECRET, algorithm=_ALGORITHM)
 
 
-def create_access_token(payload: dict[str, Any]) -> str:
-    data = payload.copy()
-    data["exp"] = datetime.now(UTC) + timedelta(minutes=settings.ACCESS_TOKEN_MINUTES)
-    data["iat"] = datetime.now(UTC)
-    return jwt.encode(data, settings.JWT_ACCESS_SECRET, algorithm=_ALGORITHM)
+def decode_token(token: str, kind: TokenKind) -> str:
+    """Return the subject, or raise jwt.PyJWTError. A customer token never passes as staff."""
+    claims: dict[str, Any] = jwt.decode(
+        token, settings.JWT_ACCESS_SECRET, algorithms=[_ALGORITHM], options={"require": ["exp", "sub", "typ"]}
+    )
+    if claims["typ"] != kind:
+        raise jwt.InvalidTokenError("Wrong token type")
+    return str(claims["sub"])
 
 
-def create_refresh_token(payload: dict[str, Any]) -> str:
-    data = payload.copy()
-    data["exp"] = datetime.now(UTC) + timedelta(days=settings.REFRESH_TOKEN_DAYS)
-    data["iat"] = datetime.now(UTC)
-    return jwt.encode(data, settings.JWT_REFRESH_SECRET, algorithm=_ALGORITHM)
-
-
-def decode_access_token(token: str) -> dict[str, Any]:
-    return jwt.decode(token, settings.JWT_ACCESS_SECRET, algorithms=[_ALGORITHM])  # type: ignore[no-any-return]
-
-
-def decode_refresh_token(token: str) -> dict[str, Any]:
-    return jwt.decode(token, settings.JWT_REFRESH_SECRET, algorithms=[_ALGORITHM])  # type: ignore[no-any-return]
-
-
-# ── OTP (email verification) ──────────────────────────────────────────────────
-OTP_LENGTH = 6
-
-
-def generate_otp() -> str:
-    """Return a 6-digit cryptographically random OTP."""
-    return "".join(str(secrets.randbelow(10)) for _ in range(OTP_LENGTH))
-
-
-def hash_otp(otp: str) -> str:
-    """HMAC-SHA256 of the OTP with the pepper.  Stored in DB instead of plaintext."""
-    return hmac.new(
-        settings.OTP_PEPPER.encode(),
-        otp.encode(),
-        hashlib.sha256,
-    ).hexdigest()
-
-
-def verify_otp(otp: str, stored_hash: str) -> bool:
-    """Constant-time comparison to prevent timing attacks."""
-    return hmac.compare_digest(hash_otp(otp), stored_hash)
-
-
-# ── Secure random token (for revalidation secrets etc.) ──────────────────────
 def generate_token(nbytes: int = 32) -> str:
     return secrets.token_urlsafe(nbytes)
 
+
+def hash_token(raw: str) -> str:
+    """For high-entropy random tokens only (refresh, reset) – never for passwords."""
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _fernet() -> Fernet:
+    key = hashlib.sha256(settings.FIELD_ENCRYPTION_KEY.encode()).digest()
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+def encrypt_field(plain: str) -> str:
+    return _fernet().encrypt(plain.encode()).decode()
+
+
+def decrypt_field(cipher: str) -> str:
+    try:
+        return _fernet().decrypt(cipher.encode()).decode()
+    except InvalidToken as exc:
+        raise RuntimeError("Encrypted field cannot be read: FIELD_ENCRYPTION_KEY changed?") from exc

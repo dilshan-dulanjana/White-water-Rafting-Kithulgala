@@ -1,84 +1,88 @@
 [project]
 name = "kithulgala-rafting-api"
-version = "0.1.0"
+version = "1.0.0"
 description = "Kithulgala Rafting – FastAPI backend"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.13"
+# Ranges here, exact versions + hashes in uv.lock. `uv sync --frozen` installs the lock.
 dependencies = [
-    # Web framework
-    "fastapi==0.115.5",
-    "uvicorn[standard]==0.32.1",
-    # DB / ODM
-    "beanie==1.27.0",
-    "motor==3.6.0",
-    # Validation & settings
-    "pydantic==2.10.3",
-    "pydantic-settings==2.6.1",
-    # Auth
-    "PyJWT==2.10.0",
-    "argon2-cffi==23.1.0",
-    "pyotp==2.9.0",
-    # Crypto / security
-    "cryptography==44.0.0",
-    # HTTP client (Cloudinary, WhatsApp)
-    "httpx==0.28.0",
-    # Background tasks
-    "celery[redis]==5.4.0",
-    # HTML sanitizer (rich text from admin)
-    "nh3==0.2.18",
-    # Slugify
-    "python-slugify==8.0.4",
-    # Email (Resend or SES behind adapter)
-    "jinja2==3.1.4",
-    # Cloudflare Turnstile client (just httpx)
-    # Rate limiting
-    "limits==3.14.0",
-    # Utilities
-    "python-multipart==0.0.20",
-    "pendulum==3.0.0",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "beanie>=2.0,<3",               # async ODM on PyMongo's native async client
+    "pydantic[email]>=2.10,<3",
+    "pydantic-settings>=2.6,<3",
+    "PyJWT>=2.10,<3",
+    "argon2-cffi>=23.1",
+    "pyotp>=2.9,<3",                # TOTP two-step sign-in for staff
+    "cryptography>=44",
+    "httpx>=0.28,<1",
+    "celery[redis]>=5.4,<6",
+    "nh3>=0.2.18",                  # HTML sanitiser for blog/package rich text
+    "python-slugify>=8,<9",
+    "jinja2>=3.1.6,<4",             # auto-escaped email templates
+    "limits>=3.14,<6",
+    "python-multipart>=0.0.20",
+    "pillow>=11",                   # re-encodes uploads: strips GPS/EXIF, caps size
+    "prometheus-client>=0.21",      # /metrics for Prometheus
+    "tzdata>=2024.2",               # Asia/Colombo inside slim images
 ]
 
-[project.optional-dependencies]
+[dependency-groups]
 dev = [
-    "pytest==8.3.4",
-    "pytest-asyncio==0.24.0",
-    "pytest-cov==6.0.0",
-    "httpx==0.28.0",
-    "asgi-lifespan==2.1.0",
-    "ruff==0.8.1",
-    "mypy==1.13.0",
-    "bandit==1.8.0",
-    "pip-audit==2.7.3",
-    # Type stubs
-    "types-python-slugify==8.0.2.20240310",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "pytest-cov>=6",
+    "pytest-xdist>=3.6",
+    "asgi-lifespan>=2.1",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "bandit>=1.8",
+    "pip-audit>=2.7",
+    "types-python-slugify",
+    "celery-types",
 ]
 
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+[tool.uv]
+package = false
 
 [tool.ruff]
-line-length = 100
+line-length = 120
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "S", "ANN"]
-ignore = ["ANN101", "ANN102"]
+select = ["E", "F", "I", "UP", "B", "S", "ANN", "ASYNC"]
+ignore = ["B008", "ANN401"]         # B008: Depends()/Query() defaults are how FastAPI works
+
+[tool.ruff.lint.per-file-ignores]
+"app/tests/*" = ["S", "ANN"]
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
 ignore_missing_imports = true
 plugins = ["pydantic.mypy"]
+exclude = ["app/tests"]
+# Beanie builds query operators at runtime (Model.field == x), which strict mode
+# cannot see through; these relaxations cover only that and bare `dict` JSON fields.
+disallow_any_generics = false
+disallow_untyped_decorators = false
+disallow_subclassing_any = false
+warn_return_any = false
+
+[tool.bandit]
+exclude_dirs = ["app/tests"]
+skips = ["B105"]                    # flags every "token_type": "bearer"; ruff S105 covers real cases
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
 testpaths = ["app/tests"]
+addopts = "-q"
 
 [tool.coverage.run]
 branch = true
 source = ["app"]
-omit = ["app/tests/*"]
+omit = ["app/tests/*", "app/scripts/*"]
 
 [tool.coverage.report]
-fail_under = 70
-
+fail_under = 80

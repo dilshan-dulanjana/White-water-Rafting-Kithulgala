@@ -1,21 +1,17 @@
-"""
-Email adapter factory – selects the right implementation from EMAIL_PROVIDER env var.
-"""
 from __future__ import annotations
 
+from app.adapters.email.console import ConsoleEmailAdapter
+from app.adapters.email.resend import ResendEmailAdapter
+from app.adapters.email.smtp import SmtpEmailAdapter
 from app.adapters.ports import EmailPort
 from app.core.config import settings
 
+_ADAPTERS: dict[str, type[EmailPort]] = {
+    "console": ConsoleEmailAdapter,
+    "smtp": SmtpEmailAdapter,
+    "resend": ResendEmailAdapter,
+}
+
 
 def get_email_adapter() -> EmailPort:
-    provider = settings.EMAIL_PROVIDER.lower()
-    if provider == "resend":
-        from app.adapters.email.resend import ResendEmailAdapter
-        return ResendEmailAdapter()
-    if provider == "ses":
-        # Placeholder – SES adapter follows the same interface
-        raise NotImplementedError("SES adapter not yet implemented")
-    # Default: console (development)
-    from app.adapters.email.console import ConsoleEmailAdapter
-    return ConsoleEmailAdapter()
-
+    return _ADAPTERS[settings.EMAIL_PROVIDER]()

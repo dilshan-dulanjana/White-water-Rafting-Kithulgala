@@ -1,0 +1,38 @@
+# HTTPS certificates are requested and renewed automatically. Addresses come from .env.
+{
+	email {$ACME_EMAIL}
+}
+
+(common) {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+		-Via
+	}
+}
+
+{$WEB_DOMAIN} {
+	import common
+	reverse_proxy web:3000
+}
+
+{$ADMIN_DOMAIN} {
+	import common
+	reverse_proxy admin:3001
+}
+
+{$API_DOMAIN} {
+	import common
+	header X-Content-Type-Options "nosniff"
+	request_body {
+		max_size 12MB
+	}
+	# Measurements are for Prometheus, on the private network only.
+	handle /metrics* {
+		respond 404
+	}
+	handle {
+		reverse_proxy api:8000
+	}
+}

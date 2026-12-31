@@ -1,33 +1,31 @@
-"""AuditLog immutable append-only Beanie Document model."""
+"""Append-only audit trail."""
+
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Optional
+from typing import Any
 
 from beanie import Document
 from pydantic import Field
+from pymongo import IndexModel
 
 
 class AuditLog(Document):
-    """
-    Immutable record of every significant action in the system.
-    Never update or delete these; write new entries only.
-    """
-    actor_id: Optional[str] = None  # user_id or None for system
+    """Never updated or deleted by the application."""
+
+    actor_id: str | None = None  # None: the system
     actor_type: str = "system"  # system | admin | customer
-    action: str  # e.g. "booking.confirmed", "package.updated"
-    resource_type: str  # e.g. "booking", "package"
-    resource_id: Optional[str] = None
-    changes: dict = Field(default_factory=dict)  # {field: {before, after}}
-    metadata: dict = Field(default_factory=dict)  # additional context
+    action: str
+    resource_type: str
+    resource_id: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
     ip: str = ""
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     class Settings:
         name = "audit_logs"
         indexes = [
-            [("timestamp", -1)],
-            [("resource_type", 1), ("resource_id", 1)],
-            [("actor_id", 1)],
+            IndexModel([("timestamp", -1)]),
+            IndexModel([("resource_type", 1), ("resource_id", 1)]),
+            IndexModel([("actor_id", 1)]),
         ]
-

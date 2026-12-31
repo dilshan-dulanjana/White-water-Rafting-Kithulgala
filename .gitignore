@@ -43,6 +43,7 @@ env/
 .env.local
 .env.*.local
 !.env.example
+!.env.production.example
 
 # Testing and coverage
 .coverage

@@ -1,40 +1,30 @@
-"""
-Multi-stage Dockerfile for the FastAPI API service.
-Stage 1 (builder): install dependencies.
-Stage 2 (runtime): copy only what's needed; run as non-root.
-"""
-# ── Builder ──────────────────────────────────────────────────────────────────
-FROM python:3.12-slim AS builder
+# syntax=docker/dockerfile:1
+# Stages:  deps -> runtime (default, shipped)   deps -> test (CI only, never shipped)
 
-WORKDIR /build
-
-# Install uv for fast dependency resolution
-RUN pip install --no-cache-dir uv==0.4.30
-
-COPY pyproject.toml .
-# Generate a lock file and install into /build/.venv
-RUN uv venv .venv && \
-    uv pip install --no-cache --project . .
-
-# ── Runtime ───────────────────────────────────────────────────────────────────
-FROM python:3.12-slim AS runtime
-
-# Create a non-root user
-RUN addgroup --system appgroup && adduser --system --ingroup appgroup appuser
-
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS deps
 WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+COPY pyproject.toml uv.lock ./
+# --frozen: install exactly what uv.lock says, fail if it is out of date.
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev
 
-# Copy the virtual environment from the builder stage
-COPY --from=builder /build/.venv /app/.venv
-ENV PATH="/app/.venv/bin:$PATH"
-
-# Copy application code
+FROM deps AS test
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen
+ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
 COPY app ./app
+CMD ["pytest"]
 
-# Switch to non-root user before starting
-USER appuser
-
+FROM python:3.12-slim-bookworm AS runtime
+RUN addgroup --system --gid 10001 app \
+ && adduser --system --uid 10001 --ingroup app --no-create-home app \
+ && mkdir -p /data/uploads && chown -R app:app /data
+WORKDIR /app
+COPY --from=deps /app/.venv /app/.venv
+COPY app ./app
+ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 MEDIA_LOCAL_DIR=/data/uploads
+USER app
 EXPOSE 8000
-
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
-
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"]
+# FORWARDED_ALLOW_IPS (env, read by uvicorn) decides whose X-Forwarded-For we trust.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--no-server-header", "--no-access-log"]

@@ -1,60 +1,45 @@
-"""
-Redis-backed rate limiting using the `limits` library.
-Usage:
-    from app.core.rate_limit import RateLimiter, rate_limit_dependency
-"""
+"""Redis-backed rate limiting. Each limiter has its own namespace, so login attempts never
+eat into the booking allowance."""
+
 from __future__ import annotations
 
 import logging
-from typing import Callable
+from collections.abc import Awaitable, Callable
+from functools import lru_cache
 
-from fastapi import Depends, Request
+from fastapi import Request
+from limits import parse
+from limits.storage import storage_from_string
+from limits.strategies import MovingWindowRateLimiter
+from starlette.concurrency import run_in_threadpool
 
+from app.core.config import settings
 from app.core.errors import RateLimitError
 
 logger = logging.getLogger(__name__)
 
-# We store the redis connection lazily so tests can monkeypatch.
-_storage: object | None = None
+
+@lru_cache(maxsize=1)
+def _limiter() -> MovingWindowRateLimiter:
+    return MovingWindowRateLimiter(storage_from_string(settings.RATE_LIMIT_STORAGE_URI or settings.REDIS_URL))
 
 
-def _get_storage() -> object:
-    global _storage
-    if _storage is None:
-        from limits.storage import RedisStorage  # type: ignore[import-untyped]
-
-        from app.core.config import settings
-
-        _storage = RedisStorage(settings.REDIS_URL)
-    return _storage
+def client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
 
 
-def rate_limit(
-    limit: str,
-    key_func: Callable[[Request], str] | None = None,
-) -> Callable[[Request], None]:
-    """
-    Return a FastAPI dependency that enforces the given rate limit.
+async def enforce(namespace: str, limit: str, key: str) -> None:
+    try:
+        allowed = await run_in_threadpool(_limiter().hit, parse(limit), namespace, key)
+    except Exception:  # Redis down: stay open. Account lockout lives in MongoDB and still applies.
+        logger.exception("Rate limiter unavailable")
+        return
+    if not allowed:
+        raise RateLimitError()
 
-    Args:
-        limit: e.g. "5 per minute", "100 per hour"
-        key_func: extracts the rate-limit key from the request (defaults to client IP)
-    """
-    from limits import parse  # type: ignore[import-untyped]
-    from limits.strategies import FixedWindowRateLimiter  # type: ignore[import-untyped]
 
-    parsed = parse(limit)
-    limiter = FixedWindowRateLimiter(_get_storage())
-
-    def _default_key(request: Request) -> str:
-        return request.client.host if request.client else "unknown"  # type: ignore[union-attr]
-
-    _key_fn = key_func or _default_key
-
+def rate_limit(namespace: str, limit: str) -> Callable[[Request], Awaitable[None]]:
     async def dependency(request: Request) -> None:
-        key = _key_fn(request)
-        if not limiter.hit(parsed, key):
-            raise RateLimitError()
+        await enforce(namespace, limit, client_ip(request))
 
     return dependency
-

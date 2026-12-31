@@ -1,19 +1,19 @@
-"""
-Event and PromoCode Beanie Document models.
-"""
+"""Events and special promotions."""
+
 from __future__ import annotations
 
-from datetime import UTC, datetime, date
+import datetime as dt
 from enum import StrEnum
-from typing import Optional
+from typing import Annotated
 
 from beanie import Document, Indexed
 from pydantic import Field
+from pymongo import IndexModel
 
 
 class DiscountType(StrEnum):
     PERCENT = "PERCENT"
-    FIXED = "FIXED"
+    FIXED = "FIXED"  # whole rupees; converted for guests paying in USD
 
 
 class EventStatus(StrEnum):
@@ -24,38 +24,23 @@ class EventStatus(StrEnum):
 
 class Event(Document):
     title: str
-    slug: Indexed(str, unique=True)  # type: ignore[valid-type]
+    slug: Annotated[str, Indexed(unique=True)]
     banner: str = ""
     description: str = ""
-    start_date: date
-    end_date: date
+    start_date: dt.date  # the code works for trips on these dates, inclusive
+    end_date: dt.date
     discount_type: DiscountType = DiscountType.PERCENT
     discount_value: float = 0.0
-    package_ids: list[str] = []
+    promo_code: str = ""
+    package_ids: list[str] = Field(default_factory=list)  # empty: valid for everything
     show_on_home: bool = False
     status: EventStatus = EventStatus.ACTIVE
-    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    created_at: dt.datetime = Field(default_factory=lambda: dt.datetime.now(dt.UTC))
+    updated_at: dt.datetime = Field(default_factory=lambda: dt.datetime.now(dt.UTC))
 
     class Settings:
         name = "events"
         indexes = [
-            [("status", 1), ("start_date", 1), ("end_date", 1)],
+            IndexModel([("status", 1), ("start_date", 1), ("end_date", 1)]),
+            IndexModel([("promo_code", 1)]),
         ]
-
-
-class PromoCode(Document):
-    code: Indexed(str, unique=True)  # type: ignore[valid-type]
-    event_id: Optional[str] = None
-    type: DiscountType = DiscountType.PERCENT
-    value: float = 0.0
-    max_uses: Optional[int] = None
-    used: int = 0
-    valid_from: date
-    valid_to: date
-    status: str = "ACTIVE"  # ACTIVE | EXPIRED | DISABLED
-    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-
-    class Settings:
-        name = "promo_codes"
-

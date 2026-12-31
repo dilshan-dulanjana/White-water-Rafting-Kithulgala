@@ -1,157 +1,101 @@
-"""
-Celery tasks for background work:
-- OTP emails
-- Booking confirmation emails
-- Admin alerts
-- Stale booking expiry (beat task)
-"""
+"""Background tasks. IDs travel through the queue; data is read fresh from MongoDB."""
+
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
 
+from app.adapters.email.factory import get_email_adapter
+from app.core.time import local_today, utcnow
+from app.db.init import connect, disconnect
+from app.modules.bookings.models import Booking, BookingStatus
+from app.modules.settings.service import get_site_settings
+from app.worker import emails
 from app.worker.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
+_RETRY: dict[str, Any] = {
+    "autoretry_for": (Exception,),
+    "retry_backoff": 30,
+    "retry_jitter": True,
+    "max_retries": 5,
+}
 
 
-def _run_async(coro: object) -> object:
-    """Run an async coroutine from a sync Celery task."""
-    return asyncio.get_event_loop().run_until_complete(coro)  # type: ignore[arg-type]
+def _run(work: Callable[[], Awaitable[None]]) -> None:
+    async def main() -> None:
+        await connect(migrate=False)
+        try:
+            await work()
+        finally:
+            await disconnect()
+
+    asyncio.run(main())
 
 
-@celery_app.task(name="app.worker.tasks.send_otp_email", bind=True, max_retries=3)
-def send_otp_email_task(self, email: str, name: str, otp: str, booking_ref: str) -> None:  # type: ignore[misc]
-    """Send the OTP verification email to the customer."""
-    try:
-        from app.adapters.email.factory import get_email_adapter
-        from app.adapters.ports import EmailMessage
-
-        adapter = get_email_adapter()
-        msg = EmailMessage(
-            to=email,
-            subject=f"Verify your booking {booking_ref} – Kithulgala Rafting",
-            html=f"""
-            <h2>Verify your email</h2>
-            <p>Hi {name},</p>
-            <p>Your booking reference is <strong>{booking_ref}</strong>.</p>
-            <p>Your one-time verification code is:</p>
-            <h1 style="letter-spacing:8px">{otp}</h1>
-            <p>This code expires in 10 minutes. Do not share it with anyone.</p>
-            <p>Kithulgala Rafting Adventures</p>
-            """,
-            text=f"Hi {name},\n\nYour OTP for booking {booking_ref} is: {otp}\n\nExpires in 10 minutes.",
-        )
-        _run_async(adapter.send(msg))
-    except Exception as exc:
-        logger.exception("OTP email failed for %s: %s", email, exc)
-        raise self.retry(exc=exc, countdown=30)
+async def deliver_booking_email(booking_id: str, kind: emails.BookingEmail) -> None:
+    booking = await Booking.get(booking_id)
+    if booking:
+        await get_email_adapter().send(emails.booking_email(booking, kind, await get_site_settings()))
 
 
-@celery_app.task(name="app.worker.tasks.send_booking_confirmation", bind=True, max_retries=3)
-def send_booking_confirmation_task(self, booking_id: str) -> None:  # type: ignore[misc]
-    """Send booking confirmation email to customer."""
-    try:
-        async def _send() -> None:
-            from app.modules.bookings.models import Booking
-            from app.adapters.email.factory import get_email_adapter
-            from app.adapters.ports import EmailMessage
-
-            # Beanie needs to be initialised in the worker too
-            from app.db.init import init_beanie_db
-            await init_beanie_db()
-
-            booking = await Booking.get(booking_id)
-            if booking is None:
-                logger.error("Booking %s not found for confirmation email", booking_id)
-                return
-
-            adapter = get_email_adapter()
-            msg = EmailMessage(
-                to=booking.contact["email"],
-                subject=f"Booking Confirmed! {booking.reference} – Kithulgala Rafting",
-                html=f"""
-                <h2>🎉 Your booking is confirmed!</h2>
-                <p>Hi {booking.contact['name']},</p>
-                <p>Booking reference: <strong>{booking.reference}</strong></p>
-                <p>Date: <strong>{booking.date}</strong> at <strong>{booking.slot}</strong></p>
-                <p>Total: <strong>{booking.price_snapshot.get('currency')} {booking.price_snapshot.get('total', 0) / 100:.2f}</strong></p>
-                <p>See you on the river! 🌊</p>
-                <p>Kithulgala Rafting Adventures</p>
-                """,
-                text=f"Booking Confirmed!\nRef: {booking.reference}\nDate: {booking.date} at {booking.slot}",
-            )
-            await adapter.send(msg)
-
-        _run_async(_send())
-    except Exception as exc:
-        logger.exception("Confirmation email failed for booking %s: %s", booking_id, exc)
-        raise self.retry(exc=exc, countdown=60)
+async def deliver_admin_alert(booking_id: str) -> None:
+    booking = await Booking.get(booking_id)
+    message = emails.admin_alert_email(booking, await get_site_settings()) if booking else None
+    if message:
+        await get_email_adapter().send(message)
 
 
-@celery_app.task(name="app.worker.tasks.send_admin_booking_alert", bind=True, max_retries=3)
-def send_admin_booking_alert_task(self, booking_id: str) -> None:  # type: ignore[misc]
-    """Alert admin staff of a new confirmed booking."""
-    try:
-        async def _send() -> None:
-            from app.modules.bookings.models import Booking
-            from app.adapters.email.factory import get_email_adapter
-            from app.adapters.ports import EmailMessage
-            from app.core.config import settings
-            from app.db.init import init_beanie_db
-            await init_beanie_db()
-
-            booking = await Booking.get(booking_id)
-            if booking is None:
-                return
-
-            adapter = get_email_adapter()
-            msg = EmailMessage(
-                to=settings.EMAIL_FROM,
-                subject=f"New Booking: {booking.reference}",
-                html=f"""
-                <h2>New Booking Alert</h2>
-                <p>Ref: <strong>{booking.reference}</strong></p>
-                <p>Customer: {booking.contact.get('name')} ({booking.contact.get('email')})</p>
-                <p>Date: {booking.date} at {booking.slot}</p>
-                <p>Guests: {booking.guests}</p>
-                <p>Total: {booking.price_snapshot.get('currency')} {booking.price_snapshot.get('total', 0)}</p>
-                """,
-                text=f"New booking {booking.reference} from {booking.contact.get('email')}",
-            )
-            await adapter.send(msg)
-
-        _run_async(_send())
-    except Exception as exc:
-        logger.exception("Admin alert failed for booking %s: %s", booking_id, exc)
-        raise self.retry(exc=exc, countdown=60)
+async def deliver_reset(to: str, name: str, token: str) -> None:
+    await get_email_adapter().send(emails.reset_email(to, name, token, await get_site_settings()))
 
 
-@celery_app.task(name="app.worker.tasks.expire_stale_bookings")
-def expire_stale_bookings() -> None:
-    """
-    Beat task – runs every minute.
-    Finds EMAIL_PENDING bookings whose hold has expired and marks them EXPIRED.
-    """
-    async def _expire() -> None:
-        from datetime import UTC, datetime
-        from app.modules.bookings.models import Booking, BookingStatus
-        from app.modules.bookings.service import _expire_booking
-        from app.db.init import init_beanie_db
-        await init_beanie_db()
+async def deliver_reminders() -> None:
+    tomorrow = local_today() + dt.timedelta(days=1)
+    due = await Booking.find(
+        Booking.date == tomorrow,
+        Booking.status == BookingStatus.CONFIRMED,
+        Booking.reminder_sent_at == None,  # noqa: E711
+    ).to_list()
+    for booking in due:
+        try:
+            await deliver_booking_email(str(booking.id), "reminder")
+            await booking.set({Booking.reminder_sent_at: utcnow()})
+        except Exception:  # one bad address must not stop the others
+            logger.exception("Reminder failed for %s", booking.reference)
 
-        now = datetime.now(UTC)
-        stale = await Booking.find(
-            Booking.status == BookingStatus.EMAIL_PENDING,
-            Booking.hold_expires_at <= now,
-        ).to_list()
 
-        for booking in stale:
-            try:
-                await _expire_booking(booking)
-                logger.info("Expired booking %s", booking.reference)
-            except Exception as exc:
-                logger.error("Failed to expire booking %s: %s", booking.reference, exc)
+async def expire() -> None:
+    from app.modules.bookings.service import expire_overdue  # service imports this module
 
-    _run_async(_expire())
+    count = await expire_overdue()
+    if count:
+        logger.info("Expired %s overdue booking requests", count)
 
+
+@celery_app.task(name="send_booking_email", **_RETRY)
+def send_booking_email(booking_id: str, kind: emails.BookingEmail) -> None:
+    _run(lambda: deliver_booking_email(booking_id, kind))
+
+
+@celery_app.task(name="send_admin_alert", **_RETRY)
+def send_admin_alert(booking_id: str) -> None:
+    _run(lambda: deliver_admin_alert(booking_id))
+
+
+@celery_app.task(name="send_password_reset", **_RETRY)
+def send_password_reset(to: str, name: str, token: str) -> None:
+    _run(lambda: deliver_reset(to, name, token))
+
+
+@celery_app.task(name="send_reminders")
+def send_reminders() -> None:
+    _run(deliver_reminders)
+
+
+@celery_app.task(name="expire_overdue_bookings")
+def expire_overdue_bookings() -> None:
+    _run(expire)

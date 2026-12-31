@@ -1,363 +1,242 @@
-"""
-Booking service – all booking business logic lives here.
-Routers are thin; they call these functions.
-"""
+"""Booking lifecycle. Routers call these functions and hold no business rules."""
+
 from __future__ import annotations
 
-import logging
+import datetime as dt
 import secrets
-from datetime import UTC, datetime, timedelta
-from typing import Optional
+from typing import Any
 
-from beanie.operators import Inc, Set
+from beanie import PydanticObjectId
+from beanie.operators import In
+from pymongo.errors import DuplicateKeyError
 
-from app.core.config import settings
-from app.core.errors import AppError, ConflictError, NotFoundError, UnprocessableError
-from app.core.security import generate_otp, hash_otp, verify_otp
-from app.modules.bookings.models import Booking, BookingStatus, EmailVerification, PaymentStatus
-from app.modules.bookings.schemas import BookingCreateIn, BookingPriceSnapshot
-from app.modules.packages.models import Package, SlotInventory
-from app.modules.customers.models import Customer
-from app.modules.events.models import Event, PromoCode
+from app.core.deps import get_or_404
+from app.core.errors import ConflictError, UnprocessableError
+from app.core.time import local_today, trip_start, utcnow
 from app.modules.audit.service import log_action
-from app.worker.tasks import (
-    send_otp_email_task,
-    send_booking_confirmation_task,
-    send_admin_booking_alert_task,
+from app.modules.availability.models import BlockedSlot
+from app.modules.bookings.models import (
+    OCCUPYING,
+    TRANSITIONS,
+    Booking,
+    BookingStatus,
+    PaymentStatus,
+    SlotReservation,
 )
+from app.modules.bookings.pricing import build_quote, usd_to_lkr_rate
+from app.modules.bookings.schemas import CheckoutIn, MarkPaidIn
+from app.modules.customers.models import Customer
+from app.modules.settings.models import SiteSettings
+from app.modules.settings.service import get_site_settings
+from app.modules.users.models import User
+from app.worker import tasks
+from app.worker.queue import enqueue
 
-logger = logging.getLogger(__name__)
-
-_BOOKING_REF_PREFIX = "KR"
-
-
-def _generate_reference() -> str:
-    year = datetime.now(UTC).year
-    token = secrets.token_hex(3).upper()  # 6 hex chars
-    return f"{_BOOKING_REF_PREFIX}-{year}-{token}"
+MAX_DAYS_AHEAD = 365
+# No 0/O/1/I: references get read out over the phone.
+_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
 
-async def _compute_price(
-    package: Package,
-    guests: dict,
-    event: Optional[Event],
-    promo: Optional[PromoCode],
-    date: "datetime.date",
-) -> BookingPriceSnapshot:
-    """
-    Server-side price calculation. NEVER trust the client's price.
-    Returns a full snapshot with line items, discount, and total.
-    """
-    adults: int = guests.get("adults", 0)
-    children: int = guests.get("children", 0)
-    currency = "LKR"  # TODO: derive from customer's country when FX is wired up
-    audience = "FOREIGN"  # TODO: detect LOCAL vs FOREIGN from contact info
+def new_reference() -> str:
+    return f"KR-{local_today():%y}-" + "".join(secrets.choice(_ALPHABET) for _ in range(6))
 
-    def _find_price(age_group: str) -> int:
-        for tier in package.pricing:
-            if tier.get("audience") == audience and tier.get("age_group") == age_group:
-                return int(tier.get("amount", 0))
-        return 0
 
-    adult_rate = _find_price("ADULT")
-    child_rate = _find_price("CHILD")
+# ── Availability ──────────────────────────────────────────────────────────────
+async def ensure_slot_open(day: dt.date, slot: str, site: SiteSettings) -> None:
+    if slot not in site.time_slots:
+        raise UnprocessableError("Choose one of the listed departure times")
+    if day > local_today() + dt.timedelta(days=MAX_DAYS_AHEAD):
+        raise UnprocessableError("Bookings open one year ahead")
+    if trip_start(day, slot) < utcnow() + dt.timedelta(hours=site.min_notice_hours):
+        raise UnprocessableError("This departure is too soon to book online. Choose a later time.")
+    if await BlockedSlot.find_one(BlockedSlot.date == day, In(BlockedSlot.slot, ["ALL", slot])):
+        raise ConflictError("We are closed at that time. Choose another time.")
+    if await _confirmed_count(day, slot) >= site.groups_per_slot:
+        raise ConflictError("That time has just been taken. Choose another time.")
 
-    lines = []
-    if adults:
-        lines.append({"label": f"{adults} Adult(s)", "unit": adult_rate, "qty": adults, "total": adult_rate * adults})
-    if children:
-        lines.append({"label": f"{children} Child(ren)", "unit": child_rate, "qty": children, "total": child_rate * children})
 
-    subtotal = sum(l["total"] for l in lines)
-    discount = 0
+async def _confirmed_count(day: dt.date, slot: str) -> int:
+    return await Booking.find(Booking.date == day, Booking.slot == slot, In(Booking.status, list(OCCUPYING))).count()
 
-    # Apply event discount
-    if event and str(package.id) in event.package_ids:
-        if event.discount_type == "PERCENT":
-            discount = int(subtotal * event.discount_value / 100)
-        else:
-            discount = int(event.discount_value)
 
-    # Apply promo code (overrides or stacks – here we take the greater)
-    if promo:
-        if promo.type == "PERCENT":
-            promo_discount = int(subtotal * promo.value / 100)
-        else:
-            promo_discount = int(promo.value)
-        discount = max(discount, promo_discount)
+async def _reserve_seat(booking: Booking, site: SiteSettings) -> None:
+    full = ConflictError("Another booking is already confirmed for that time")
+    # The count also covers bookings confirmed before reservations existed.
+    if await _confirmed_count(booking.date, booking.slot) >= site.groups_per_slot:
+        raise full
+    for seat in range(site.groups_per_slot):
+        try:
+            await SlotReservation(date=booking.date, slot=booking.slot, seat=seat, booking_id=str(booking.id)).insert()
+            return
+        except DuplicateKeyError as exc:
+            if "one_seat_per_booking" in str(exc):
+                return  # a retried confirm already holds its seat
+    raise full
 
-    total = max(subtotal - discount, 0)
 
-    return BookingPriceSnapshot(
-        lines=lines,
-        subtotal=subtotal,
-        discount=discount,
-        total=total,
-        currency=currency,
+async def _release_seat(booking: Booking) -> None:
+    await SlotReservation.find(SlotReservation.booking_id == str(booking.id)).delete()
+
+
+# ── Checkout ──────────────────────────────────────────────────────────────────
+async def checkout(data: CheckoutIn, customer: Customer) -> Booking:
+    site = await get_site_settings()
+    await ensure_slot_open(data.date, data.slot, site)
+    phone = data.phone or customer.phone
+    if not phone:
+        raise UnprocessableError("Add a phone number so we can confirm your booking")
+
+    duplicate = await Booking.find_one(
+        Booking.customer_id == str(customer.id),
+        Booking.date == data.date,
+        Booking.slot == data.slot,
+        In(Booking.status, [BookingStatus.PENDING_APPROVAL, BookingStatus.CONFIRMED]),
     )
+    if duplicate:  # double tap, or a retry after a dropped connection
+        raise ConflictError(f"You already have a booking for this time ({duplicate.reference})")
 
-
-async def _hold_slot(package_id: str, date: "datetime.date", slot: str, n: int) -> None:
-    """
-    Atomically increment `held` by n only if capacity is not exceeded.
-    Uses a MongoDB conditional update (findOneAndUpdate equivalent).
-    Raises ConflictError if no capacity.
-    """
-    result = await SlotInventory.find_one(
-        SlotInventory.package_id == package_id,
-        SlotInventory.date == date,
-        SlotInventory.slot == slot,
-    )
-    if result is None:
-        raise NotFoundError("Slot not found for this package and date")
-
-    if result.booked + result.held + n > result.capacity:
-        raise ConflictError("Not enough capacity for this slot")
-
-    # Atomic conditional increment using Motor's raw update
-    collection = SlotInventory.get_motor_collection()
-    update_result = await collection.find_one_and_update(
-        {
-            "_id": result.id,
-            "$expr": {"$lte": [{"$add": ["$booked", "$held", n]}, "$capacity"]},
-        },
-        {"$inc": {"held": n}, "$set": {"updated_at": datetime.now(UTC)}},
-    )
-    if update_result is None:
-        # Race condition: another request took the last slot
-        raise ConflictError("Slot just sold out – please choose another time")
-
-
-async def _release_slot(package_id: str, date: "datetime.date", slot: str, n: int) -> None:
-    """Decrement held by n (never go below 0)."""
-    collection = SlotInventory.get_motor_collection()
-    await collection.update_one(
-        {"package_id": package_id, "date": date, "slot": slot, "held": {"$gte": n}},
-        {"$inc": {"held": -n}, "$set": {"updated_at": datetime.now(UTC)}},
-    )
-
-
-async def _convert_held_to_booked(package_id: str, date: "datetime.date", slot: str, n: int) -> None:
-    """On confirmation, move n from held -> booked."""
-    collection = SlotInventory.get_motor_collection()
-    await collection.update_one(
-        {"package_id": package_id, "date": date, "slot": slot},
-        {"$inc": {"held": -n, "booked": n}, "$set": {"updated_at": datetime.now(UTC)}},
-    )
-
-
-async def create_booking(payload: BookingCreateIn, client_ip: str) -> Booking:
-    """
-    POST /bookings implementation.
-    1. Validate package and slot exist
-    2. Recompute price server-side
-    3. Hold the slot atomically
-    4. Create Booking document
-    5. Send OTP email
-    """
-    # 1. Load package
-    package = await Package.find_one(Package.slug == payload.package_slug, Package.status == "PUBLISHED")
-    if package is None:
-        raise NotFoundError("Package not found")
-
-    if payload.slot not in package.slots:
-        raise UnprocessableError(f"Slot '{payload.slot}' is not valid for this package")
-
-    # 2. Load optional event / promo
-    event: Optional[Event] = None
-    if payload.event_id:
-        event = await Event.get(payload.event_id)
-
-    promo: Optional[PromoCode] = None
-    if payload.promo_code:
-        promo = await PromoCode.find_one(PromoCode.code == payload.promo_code.upper())
-        if promo is None or promo.status != "ACTIVE":
-            raise UnprocessableError("Invalid or expired promo code")
-        if promo.max_uses and promo.used >= promo.max_uses:
-            raise UnprocessableError("Promo code has reached its usage limit")
-
-    # 3. Compute price
-    total_guests = payload.guests.get("adults", 0) + payload.guests.get("children", 0)
-    if total_guests < 1:
-        raise UnprocessableError("At least one guest is required")
-
-    price = await _compute_price(package, payload.guests, event, promo, payload.date)
-
-    # 4. Hold slot
-    await _hold_slot(str(package.id), payload.date, payload.slot, total_guests)
-
-    # 5. Upsert customer
-    customer = await Customer.find_one(Customer.email == payload.contact["email"])
-    if customer is None:
-        customer = Customer(
-            name=payload.contact["name"],
-            email=payload.contact["email"],
-            whatsapp=payload.contact.get("phone"),
-            country=payload.contact.get("country", ""),
-        )
-        await customer.insert()
-
-    # 6. Create booking
-    hold_expires = datetime.now(UTC) + timedelta(minutes=settings.slot_hold_minutes if hasattr(settings, "slot_hold_minutes") else 15)
+    quote = await build_quote(data, site)
     booking = Booking(
-        reference=_generate_reference(),
-        package_id=str(package.id),
+        reference=new_reference(),
+        package_id=str(quote.package.id) if quote.package else "",
+        package_title=quote.package.title if quote.package else "",
+        activities=quote.activities,
         customer_id=str(customer.id),
-        event_id=str(event.id) if event else None,
-        promo_code=payload.promo_code,
-        date=payload.date,
-        slot=payload.slot,
-        guests=payload.guests,
-        contact=payload.contact,
-        price_snapshot=price.model_dump(),
-        status=BookingStatus.EMAIL_PENDING,
-        hold_expires_at=hold_expires,
-        source=payload.source or {},
+        event_id=str(quote.event.id) if quote.event else None,
+        promo_code=data.promo_code if quote.event else None,
+        date=data.date,
+        slot=data.slot,
+        guests={"adults": data.adults, "children": data.children, "audience": data.audience},
+        contact={"name": customer.name, "email": str(customer.email), "phone": phone},
+        notes=data.notes,
+        price_snapshot=quote.snapshot(),
     )
     await booking.insert()
-
-    # 7. Create OTP verification record
-    otp = generate_otp()
-    otp_hash = hash_otp(otp)
-    verification = EmailVerification(
-        booking_id=str(booking.id),
-        email=payload.contact["email"],
-        otp_hash=otp_hash,
-        expires_at=datetime.now(UTC) + timedelta(minutes=10),
+    await Customer.get_pymongo_collection().update_one(
+        {"_id": customer.id},
+        {"$inc": {"bookings_count": 1}, "$set": {"updated_at": utcnow(), "phone": phone}},
     )
-    await verification.insert()
-
-    # 8. Queue OTP email (async via Celery)
-    send_otp_email_task.delay(
-        email=payload.contact["email"],
-        name=payload.contact["name"],
-        otp=otp,
-        booking_ref=booking.reference,
-    )
-
-    await log_action(
-        action="booking.created",
-        resource_type="booking",
-        resource_id=str(booking.id),
-        ip=client_ip,
-    )
-
+    await log_action("CREATE_BOOKING", "booking", str(booking.id), str(customer.id), "customer")
+    await enqueue(tasks.send_booking_email, str(booking.id), "received")
+    await enqueue(tasks.send_admin_alert, str(booking.id))
     return booking
 
 
-async def verify_booking_email(booking_id: str, otp: str) -> Booking:
-    """
-    POST /bookings/{id}/verify-email
-    Verify the OTP, transition booking state, convert hold to booked on CONFIRMED.
-    """
-    booking = await Booking.get(booking_id)
-    if booking is None:
-        raise NotFoundError("Booking not found")
+# ── Lifecycle ─────────────────────────────────────────────────────────────────
+async def _reload(booking: Booking) -> Booking:
+    return await get_or_404(Booking, str(booking.id), "Booking")
 
-    if booking.status not in (BookingStatus.EMAIL_PENDING,):
-        raise UnprocessableError(f"Booking is already in state '{booking.status}'")
 
-    if booking.hold_expires_at and datetime.now(UTC) > booking.hold_expires_at:
-        await _expire_booking(booking)
-        raise UnprocessableError("Booking hold has expired. Please start again.")
-
-    verification = await EmailVerification.find_one(
-        EmailVerification.booking_id == booking_id,
-        EmailVerification.used_at == None,  # noqa: E711
+async def _move(booking: Booking, to: BookingStatus, **fields: Any) -> Booking:
+    """Atomic transition: succeeds only if the status is still the one we read."""
+    if to not in TRANSITIONS.get(booking.status, frozenset()):
+        label = booking.status.value.replace("_", " ").lower()
+        raise ConflictError(f"This booking is {label} and cannot be changed that way")
+    result = await Booking.get_pymongo_collection().update_one(
+        {"_id": booking.id, "status": booking.status.value},
+        {"$set": {"status": to.value, "updated_at": utcnow(), **fields}},
     )
-    if verification is None:
-        raise NotFoundError("No pending verification found for this booking")
+    if result.modified_count == 0:
+        raise ConflictError("Someone else just changed this booking. Refresh and try again.")
+    return await _reload(booking)
 
-    if verification.expires_at < datetime.now(UTC):
-        raise UnprocessableError("OTP has expired. Request a new one.")
 
-    if verification.attempts >= 5:
-        raise UnprocessableError("Too many incorrect attempts. Please resend a new OTP.")
+async def confirm(booking: Booking, actor: User) -> Booking:
+    if BookingStatus.CONFIRMED not in TRANSITIONS.get(booking.status, frozenset()):
+        return await _move(booking, BookingStatus.CONFIRMED)  # raises the right message
+    await _reserve_seat(booking, await get_site_settings())
+    try:
+        booking = await _move(booking, BookingStatus.CONFIRMED)
+    except ConflictError:
+        current = await Booking.get(booking.id)
+        if current is None or current.status not in OCCUPYING:  # keep a parallel confirm's seat
+            await _release_seat(booking)
+        raise
+    await log_action("CONFIRM_BOOKING", "booking", str(booking.id), str(actor.id), "admin")
+    await enqueue(tasks.send_booking_email, str(booking.id), "confirmed")
+    return booking
 
-    # Constant-time compare
-    if not verify_otp(otp, verification.otp_hash):
-        await verification.update(Inc({EmailVerification.attempts: 1}))
-        raise UnprocessableError("Incorrect OTP")
 
-    # Mark OTP used
-    await verification.update(Set({EmailVerification.used_at: datetime.now(UTC)}))
+async def reject(booking: Booking, actor: User, reason: str) -> Booking:
+    booking = await _move(booking, BookingStatus.REJECTED, status_reason=reason)
+    await log_action("REJECT_BOOKING", "booking", str(booking.id), str(actor.id), "admin", metadata={"reason": reason})
+    await enqueue(tasks.send_booking_email, str(booking.id), "rejected")
+    return booking
 
-    # Determine next booking state
-    # TODO: read auto_approve_after_verify from SiteSettings singleton
-    next_status = BookingStatus.CONFIRMED  # simplified; pull from settings in production
-    total_guests = booking.guests.get("adults", 0) + booking.guests.get("children", 0)
 
-    updates: dict = {
-        Booking.email_verified: True,
-        Booking.verified_at: datetime.now(UTC),
-        Booking.status: next_status,
-        Booking.updated_at: datetime.now(UTC),
+async def cancel(booking: Booking, actor_id: str, actor_type: str, reason: str) -> Booking:
+    booking = await _move(booking, BookingStatus.CANCELLED, status_reason=reason)
+    await _release_seat(booking)
+    await log_action("CANCEL_BOOKING", "booking", str(booking.id), actor_id, actor_type, metadata={"reason": reason})
+    await enqueue(tasks.send_booking_email, str(booking.id), "cancelled")
+    return booking
+
+
+async def cancel_by_customer(booking: Booking, customer: Customer) -> Booking:
+    site = await get_site_settings()
+    deadline = trip_start(booking.date, booking.slot) - dt.timedelta(hours=site.cancellation_hours)
+    if booking.status == BookingStatus.CONFIRMED and utcnow() > deadline:
+        raise ConflictError(
+            f"Confirmed trips can be cancelled online up to {site.cancellation_hours} hours before. "
+            "Call us and we will help."
+        )
+    return await cancel(booking, str(customer.id), "customer", "Cancelled by customer")
+
+
+async def finish(booking: Booking, actor: User, to: BookingStatus) -> Booking:
+    booking = await _move(booking, to)
+    await log_action(f"MARK_{to.value}", "booking", str(booking.id), str(actor.id), "admin")
+    return booking
+
+
+async def mark_paid(booking: Booking, actor: User, data: MarkPaidIn) -> Booking:
+    if booking.status not in OCCUPYING:
+        raise ConflictError("Confirm this booking before recording a payment")
+    amount = int(booking.price_snapshot.get("total", 0)) if data.paid_amount is None else data.paid_amount
+    fields: dict[str, Any] = {
+        "payment_status": PaymentStatus.PAID.value,
+        "payment_method": data.payment_method,
+        "paid_amount": amount,
+        "paid_at": utcnow(),
+        "paid_by": str(actor.email),
+        "payment_notes": data.payment_notes,
+        "updated_at": utcnow(),
     }
-    await booking.update(Set(updates))
-
-    if next_status == BookingStatus.CONFIRMED:
-        await _convert_held_to_booked(booking.package_id, booking.date, booking.slot, total_guests)
-        # Queue confirmation emails
-        send_booking_confirmation_task.delay(booking_id=str(booking.id))
-        send_admin_booking_alert_task.delay(booking_id=str(booking.id))
-
-    await log_action(action="booking.verified", resource_type="booking", resource_id=str(booking.id))
-
-    # Reload to return fresh state
-    return await Booking.get(booking_id)  # type: ignore[return-value]
-
-
-async def resend_otp(booking_id: str) -> None:
-    """POST /bookings/{id}/resend-otp"""
-    booking = await Booking.get(booking_id)
-    if booking is None:
-        raise NotFoundError("Booking not found")
-    if booking.status != BookingStatus.EMAIL_PENDING:
-        raise UnprocessableError("Cannot resend OTP for this booking")
-
-    verification = await EmailVerification.find_one(
-        EmailVerification.booking_id == booking_id,
-        EmailVerification.used_at == None,  # noqa: E711
+    if data.mark_completed:
+        fields["status"] = BookingStatus.COMPLETED.value
+    # Filter on "not yet paid", so a double tap cannot record the money twice.
+    result = await Booking.get_pymongo_collection().update_one(
+        {"_id": booking.id, "status": booking.status.value, "payment_status": {"$ne": PaymentStatus.PAID.value}},
+        {"$set": fields},
     )
-    if verification is None:
-        raise NotFoundError("No active verification found")
+    if result.modified_count == 0:
+        raise ConflictError("This booking is already paid")
 
-    now = datetime.now(UTC)
-    # Rate limit: max 3 resends, cooldown 60s
-    if verification.resend_count >= 3:
-        raise AppError("Maximum resend limit reached")
-    if verification.last_resend_at and (now - verification.last_resend_at).seconds < 60:
-        raise AppError("Please wait 60 seconds before requesting another OTP")
-
-    otp = generate_otp()
-    otp_hash = hash_otp(otp)
-    await verification.update(Set({
-        EmailVerification.otp_hash: otp_hash,
-        EmailVerification.expires_at: now + timedelta(minutes=10),
-        EmailVerification.attempts: 0,
-        EmailVerification.last_resend_at: now,
-        EmailVerification.resend_count: verification.resend_count + 1,
-    }))
-
-    send_otp_email_task.delay(
-        email=booking.contact["email"],
-        name=booking.contact["name"],
-        otp=otp,
-        booking_ref=booking.reference,
+    in_lkr = amount
+    if booking.price_snapshot.get("currency") == "USD":
+        in_lkr = round(amount * usd_to_lkr_rate(await get_site_settings()))
+    if PydanticObjectId.is_valid(booking.customer_id):
+        await Customer.get_pymongo_collection().update_one(
+            {"_id": PydanticObjectId(booking.customer_id)}, {"$inc": {"total_spent": in_lkr}}
+        )
+    await log_action(
+        "MARK_PAID",
+        "booking",
+        str(booking.id),
+        str(actor.id),
+        "admin",
+        metadata={"method": data.payment_method, "amount": amount},
     )
+    return await _reload(booking)
 
 
-async def _expire_booking(booking: Booking) -> None:
-    """Mark a booking EXPIRED and release its slot hold."""
-    total_guests = booking.guests.get("adults", 0) + booking.guests.get("children", 0)
-    await booking.update(Set({Booking.status: BookingStatus.EXPIRED, Booking.updated_at: datetime.now(UTC)}))
-    await _release_slot(booking.package_id, booking.date, booking.slot, total_guests)
-    await log_action(action="booking.expired", resource_type="booking", resource_id=str(booking.id))
-
-
-async def get_booking_by_ref(reference: str) -> Booking:
-    booking = await Booking.find_one(Booking.reference == reference)
-    if booking is None:
-        raise NotFoundError("Booking not found")
-    return booking
-
+async def expire_overdue() -> int:
+    """Requests nobody answered before the trip day are closed automatically."""
+    result = await Booking.get_pymongo_collection().update_many(
+        {
+            "status": BookingStatus.PENDING_APPROVAL.value,
+            "date": {"$lt": dt.datetime.combine(local_today(), dt.time.min, tzinfo=dt.UTC)},
+        },
+        {"$set": {"status": BookingStatus.EXPIRED.value, "updated_at": utcnow()}},
+    )
+    return result.modified_count
