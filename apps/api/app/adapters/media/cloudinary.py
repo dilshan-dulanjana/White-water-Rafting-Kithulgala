@@ -15,8 +15,8 @@ from app.core.errors import AppError
 def _signed(params: dict[str, str]) -> dict[str, str]:
     params = {**params, "timestamp": str(int(time.time()))}
     to_sign = "&".join(f"{k}={params[k]}" for k in sorted(params)) + settings.CLOUDINARY_API_SECRET
-    # SHA-1 is what Cloudinary's API specifies for signatures.
-    signature = hashlib.sha1(to_sign.encode(), usedforsecurity=False).hexdigest()
+    # Cloudinary accepts SHA-1 or SHA-256 here; no extra parameter is needed.
+    signature = hashlib.sha256(to_sign.encode()).hexdigest()
     return {**params, "api_key": settings.CLOUDINARY_API_KEY, "signature": signature}
 
 

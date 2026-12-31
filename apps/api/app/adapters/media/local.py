@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import uuid
 from pathlib import Path
@@ -14,8 +15,14 @@ FILE_NAME = re.compile(r"^[0-9a-f]{32}\.webp$")
 
 
 def local_path(name: str) -> Path | None:
-    """Only names we generated resolve, so path traversal is impossible."""
-    return Path(settings.MEDIA_LOCAL_DIR) / name if FILE_NAME.fullmatch(name) else None
+    """Resolve a name we generated to a file inside the upload folder, following links; otherwise None."""
+    if not FILE_NAME.fullmatch(name):
+        return None
+    folder = os.path.realpath(settings.MEDIA_LOCAL_DIR)
+    path = os.path.realpath(os.path.join(folder, name))
+    if not path.startswith(folder + os.sep):
+        return None
+    return Path(path)
 
 
 class LocalMediaAdapter(MediaPort):
