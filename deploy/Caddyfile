@@ -27,6 +27,12 @@
 	reverse_proxy web:3000
 }
 
+# Guests who leave out "www" reach the same page of the website.
+{$ROOT_DOMAIN} {
+	import common
+	redir {$SITE_URL}{uri} permanent
+}
+
 {$ADMIN_DOMAIN} {
 	import common
 	reverse_proxy admin:3001

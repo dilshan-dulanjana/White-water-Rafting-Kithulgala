@@ -41,7 +41,9 @@ services:
     cap_add: [NET_BIND_SERVICE]
     ports: ["80:80", "443:443", "443:443/udp"]
     environment:
+      ROOT_DOMAIN: ${ROOT_DOMAIN:?add ROOT_DOMAIN=your-domain.com to .env}
       WEB_DOMAIN: ${WEB_DOMAIN}
+      SITE_URL: https://${WEB_DOMAIN}
       ADMIN_DOMAIN: ${ADMIN_DOMAIN}
       API_DOMAIN: ${API_DOMAIN}
       ACME_EMAIL: ${ACME_EMAIL}

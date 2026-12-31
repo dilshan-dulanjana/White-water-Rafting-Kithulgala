@@ -22,9 +22,9 @@ flowchart LR
 
 - A server with Ubuntu 24.04 and at least 2 GB of memory (4 GB with monitoring)
 - A MongoDB Atlas database, and an account with an email provider such as Resend with your domain verified
-- One domain with three addresses pointing at the server: `www`, `admin` and `api`
+- One domain with four DNS records of type A pointing at the server: `www`, `admin`, `api`, and the domain itself (an empty host, or `@`), which forwards guests to `www`
 
-**All three must be on the same domain.** Browsers do not send the sign-in cookie between different domains, so `www.example.com` with `api.other.com` would sign people out on every reload.
+**All of them must be on the same domain.** Browsers do not send the sign-in cookie between different domains, so `www.example.com` with `api.other.com` would sign people out on every reload.
 
 ## 2. Prepare the server
 
