@@ -1,6 +1,8 @@
-"""Admin customers router – view registered customers, bookings count, and total spent."""
+"""Customer list for staff."""
+
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
@@ -13,20 +15,16 @@ router = APIRouter(prefix="/customers", tags=["admin-customers"])
 
 
 @router.get("")
-async def admin_list_customers(
-    q: str | None = Query(default=None),
+async def list_customers(
+    q: str = Query(default="", max_length=100),
+    limit: int = Query(default=100, ge=1, le=500),
     user: User = Depends(require_roles(*BOOKING_ROLES)),
 ) -> list[dict[str, Any]]:
-    customers = await Customer.find_all().sort("-created_at").to_list()
-    if q:
-        needle = q.strip().lower()
-        customers = [
-            c
-            for c in customers
-            if needle in c.name.lower()
-            or needle in str(c.email).lower()
-            or needle in (c.phone or c.whatsapp or "").lower()
-        ]
+    filters: list[Any] = []
+    if q.strip():
+        pattern = {"$regex": re.escape(q.strip()), "$options": "i"}
+        filters.append({"$or": [{f: pattern} for f in ("name", "email", "phone")]})
+    customers = await Customer.find(*filters).sort("-created_at").limit(limit).to_list()
     return [
         {
             "id": str(c.id),

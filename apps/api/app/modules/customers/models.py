@@ -1,26 +1,27 @@
-"""
-Customer and Consent Beanie Document models.
-"""
+"""Customer accounts."""
+
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Optional
+from typing import Annotated
 
 from beanie import Document, Indexed
 from pydantic import EmailStr, Field
+from pymongo import IndexModel
 
 
 class Customer(Document):
     name: str
-    email: Indexed(EmailStr, unique=True)  # type: ignore[valid-type]
-    password_hash: str = ""
+    email: Annotated[EmailStr, Indexed(unique=True)]
+    password_hash: str = ""  # empty: record created before accounts existed
     phone: str = ""
-    whatsapp: Optional[str] = None  # E.164 format e.g. +94770000000
+    whatsapp: str | None = None
     country: str = ""
     is_local: bool = False
-    tags: list[str] = []
     bookings_count: int = 0
-    total_spent: int = 0  # minor units
+    total_spent: int = 0  # LKR minor units; USD payments are converted when recorded
+    failed_logins: int = 0
+    locked_until: datetime | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -28,22 +29,13 @@ class Customer(Document):
         name = "customers"
 
 
-class Consent(Document):
-    """
-    Immutable opt-in/opt-out audit trail per customer per channel.
-    Required for WhatsApp Business API and GDPR compliance.
-    """
+class PasswordReset(Document):
+    """Single-use reset link. Only the hash is stored; MongoDB deletes it after expiry."""
+
     customer_id: str
-    channel: str  # whatsapp | email | sms
-    opt_in: bool
-    text_version: str = ""  # the exact consent text the user agreed to
-    ip: str = ""
-    source: str = ""  # e.g. "booking_form"
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    token_hash: Annotated[str, Indexed(unique=True)]
+    expires_at: datetime
 
     class Settings:
-        name = "consents"
-        indexes = [
-            [("customer_id", 1), ("channel", 1), ("timestamp", -1)],
-        ]
-
+        name = "password_resets"
+        indexes = [IndexModel([("expires_at", 1)], name="expires_at_ttl", expireAfterSeconds=0)]

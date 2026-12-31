@@ -1,83 +1,88 @@
-"""
-Reusable FastAPI dependencies: JWT auth, RBAC role guards, and ISR revalidation helper.
-"""
+"""Authentication, role guards and the landing-page revalidation hook."""
+
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Callable
+from collections.abc import Awaitable, Callable
 
 import httpx
 import jwt
-from beanie import PydanticObjectId
-from fastapi import Depends, Header
+from beanie import Document, PydanticObjectId
+from fastapi import Header
 
 from app.core.config import settings
-from app.core.errors import ForbiddenError, UnauthorizedError
-from app.core.security import decode_access_token
+from app.core.errors import ForbiddenError, NotFoundError, UnauthorizedError
+from app.core.security import TokenKind, decode_token
 from app.modules.users.models import User, UserRole, UserStatus
 
 logger = logging.getLogger(__name__)
 
+ADMIN_ROLES = (UserRole.SUPER_ADMIN, UserRole.ADMIN)
+CONTENT_ROLES = (*ADMIN_ROLES, UserRole.CONTENT_EDITOR)
+BOOKING_ROLES = (*ADMIN_ROLES, UserRole.BOOKING_AGENT)
 
-async def get_current_user(
-    authorization: str | None = Header(default=None),
-) -> User:
+
+def bearer_subject(authorization: str | None, kind: TokenKind) -> PydanticObjectId:
     if not authorization or not authorization.startswith("Bearer "):
-        raise UnauthorizedError("Missing or invalid authorization header")
-    token = authorization.removeprefix("Bearer ").strip()
+        raise UnauthorizedError("Sign in to continue")
     try:
-        payload = decode_access_token(token)
-    except jwt.ExpiredSignatureError as exc:
-        raise UnauthorizedError("Access token expired") from exc
+        subject = decode_token(authorization.removeprefix("Bearer ").strip(), kind)
     except jwt.PyJWTError as exc:
-        raise UnauthorizedError("Invalid access token") from exc
+        raise UnauthorizedError("Your session has expired. Sign in again.") from exc
+    if not PydanticObjectId.is_valid(subject):
+        raise UnauthorizedError("Sign in to continue")
+    return PydanticObjectId(subject)
 
-    user_id = payload.get("sub")
-    if not user_id or not PydanticObjectId.is_valid(str(user_id)):
-        raise UnauthorizedError("Invalid token subject")
 
-    user = await User.get(PydanticObjectId(str(user_id)))
+async def get_current_user(authorization: str | None = Header(default=None)) -> User:
+    user = await User.get(bearer_subject(authorization, "staff"))
     if user is None:
-        raise UnauthorizedError("User not found")
+        raise UnauthorizedError("Sign in to continue")
+    # Read from the database every time, so suspension and role changes apply at once.
     if user.status != UserStatus.ACTIVE:
-        raise ForbiddenError("Account is suspended")
+        raise ForbiddenError("This account is suspended")
     return user
 
 
-def require_roles(*roles: UserRole) -> Callable[..., User]:
-    async def _guard(user: User = Depends(get_current_user)) -> User:
-        if roles and user.role not in roles:
-            raise ForbiddenError("Insufficient permissions for this action")
+def require_roles(*roles: UserRole) -> Callable[..., Awaitable[User]]:
+    async def guard(authorization: str | None = Header(default=None)) -> User:
+        user = await get_current_user(authorization)
+        if user.role not in roles:
+            raise ForbiddenError("Your role does not allow this")
         return user
 
-    return _guard  # type: ignore[return-value]
+    return guard
 
 
-CONTENT_ROLES = (UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.CONTENT_EDITOR)
-BOOKING_ROLES = (UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.BOOKING_AGENT)
-ADMIN_ROLES = (UserRole.SUPER_ADMIN, UserRole.ADMIN)
+async def get_or_404[D: Document](model: type[D], doc_id: str, label: str) -> D:
+    doc = await model.get(PydanticObjectId(doc_id)) if PydanticObjectId.is_valid(doc_id) else None
+    if doc is None:
+        raise NotFoundError(f"{label} not found")
+    return doc
+
+
+_background: set[asyncio.Task[None]] = set()  # strong refs: the loop only keeps weak ones
 
 
 async def _send_revalidation(tags: list[str]) -> None:
-    url = settings.WEB_REVALIDATE_URL.strip()
-    if not url:
-        return
     try:
         async with httpx.AsyncClient(timeout=3.0) as client:
             res = await client.post(
-                url,
+                settings.WEB_REVALIDATE_URL,
                 json={"tags": tags},
                 headers={"x-revalidate-secret": settings.REVALIDATE_SECRET},
             )
-            if res.status_code >= 400:
-                logger.warning("Revalidation webhook returned %s: %s", res.status_code, res.text[:200])
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Revalidation webhook failed: %s", exc)
+        if res.status_code >= 400:
+            logger.warning("Revalidation returned %s", res.status_code)
+    except httpx.HTTPError as exc:
+        logger.warning("Revalidation failed: %s", exc)
 
 
 def trigger_revalidation(tags: list[str] | None = None) -> None:
-    """Fire-and-forget ISR revalidation so landing page reflects admin edits immediately."""
-    if not settings.WEB_REVALIDATE_URL.strip():
+    """Fire-and-forget: the public site shows admin edits within seconds."""
+    if not settings.WEB_REVALIDATE_URL:
         return
-    asyncio.create_task(_send_revalidation(tags or ["content"]))
+    task = asyncio.create_task(_send_revalidation(tags or ["content"]))
+    _background.add(task)
+    task.add_done_callback(_background.discard)

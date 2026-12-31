@@ -1,7 +1,6 @@
-"""
-Console email adapter – used in development.
-Prints email content to stdout instead of sending it.
-"""
+"""Development adapter: logs that an email would be sent. The body is only shown at DEBUG,
+because it can contain a password-reset link."""
+
 from __future__ import annotations
 
 import logging
@@ -13,10 +12,5 @@ logger = logging.getLogger(__name__)
 
 class ConsoleEmailAdapter(EmailPort):
     async def send(self, message: EmailMessage) -> None:
-        logger.info(
-            "[CONSOLE EMAIL]\n  To: %s\n  Subject: %s\n\n%s",
-            message.to,
-            message.subject,
-            message.text or message.html,
-        )
-
+        logger.info("[email not sent: console provider] %s", message.subject)
+        logger.debug("%s", message.text)

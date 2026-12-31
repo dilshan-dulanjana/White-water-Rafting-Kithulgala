@@ -1,12 +1,14 @@
-"""Post, Faq and Review Beanie Document models."""
+"""Landing-page sections, FAQs, reviews and blog posts."""
+
 from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Optional
+from typing import Annotated, Any
 
 from beanie import Document, Indexed
 from pydantic import Field
+from pymongo import IndexModel
 
 
 class PostStatus(StrEnum):
@@ -17,16 +19,14 @@ class PostStatus(StrEnum):
 
 class Post(Document):
     title: str
-    slug: Indexed(str, unique=True)  # type: ignore[valid-type]
+    slug: Annotated[str, Indexed(unique=True)]
     summary: str = ""
     content_html: str = ""
     cover_image: str = ""
-    category_ids: list[str] = []
-    tags: list[str] = []
+    tags: list[str] = Field(default_factory=list)
     author: str = ""
     status: PostStatus = PostStatus.DRAFT
-    seo: dict = Field(default_factory=dict)
-    published_at: Optional[datetime] = None
+    published_at: datetime | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -35,9 +35,10 @@ class Post(Document):
 
 
 class PageSection(Document):
-    """CMS document controlling one section of the public landing page."""
-    key: Indexed(str, unique=True)  # type: ignore[valid-type]
-    data: dict = Field(default_factory=dict)
+    """One editable section of the landing page."""
+
+    key: Annotated[str, Indexed(unique=True)]
+    data: dict[str, Any] = Field(default_factory=dict)
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_by: str = ""
 
@@ -48,7 +49,6 @@ class PageSection(Document):
 class Faq(Document):
     question: str
     answer: str = ""
-    answer_html: str = ""
     category: str = "general"
     order: int = 0
     is_active: bool = True
@@ -62,14 +62,22 @@ class Faq(Document):
 class Review(Document):
     customer_name: str
     country: str = ""
-    rating: int = 5  # 1-5
+    rating: int = 5
     comment: str = ""
-    package_id: Optional[str] = None
-    is_featured: bool = False
+    package_id: str | None = None
+    booking_id: str | None = None  # set when written by a customer after a completed trip
+    is_featured: bool = False  # only featured reviews appear on the public site
     is_verified: bool = False
-    source: str = "manual"  # manual | google | tripadvisor
+    source: str = "manual"  # manual | booking | google | tripadvisor
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     class Settings:
         name = "reviews"
-
+        indexes = [
+            IndexModel(
+                [("booking_id", 1)],
+                name="one_review_per_booking",
+                unique=True,
+                partialFilterExpression={"booking_id": {"$type": "string"}},
+            )
+        ]

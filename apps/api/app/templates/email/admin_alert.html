@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block body %}
+<h1 style="font-size:22px;margin:0 0 12px">New booking request</h1>
+<p><b>{{ b.contact.name }}</b>, {{ b.contact.phone }}, {{ b.contact.email }}</p>
+<p>{{ b.date.strftime("%A %d %B %Y") }} at {{ b.slot }}: {{ b.guests.adults }} adults, {{ b.guests.children }} children<br>
+Reference {{ b.reference }}, total {{ total }}</p>
+{% if b.notes %}<p>Note: {{ b.notes }}</p>{% endif %}
+<p>Call the guest, then confirm or reject the request in the admin app.</p>
+{% endblock %}

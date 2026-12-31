@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block body %}
+<h1 style="font-size:22px;margin:0 0 12px">{{ heading }}</h1>
+<p>Hi {{ b.contact.name }},</p>
+<p>{{ message }}</p>
+{% if b.status_reason %}<p>Reason: {{ b.status_reason }}</p>{% endif %}
+<table role="presentation" width="100%" cellpadding="6" cellspacing="0" style="font-size:15px;border-top:1px solid #d5e3dc">
+  <tr><td>Reference</td><td align="right"><b>{{ b.reference }}</b></td></tr>
+  <tr><td>Trip</td><td align="right">{{ b.package_title }}{% for a in b.activities %}{% if b.package_title or not loop.first %}, {% endif %}{{ a.name }}{% endfor %}</td></tr>
+  <tr><td>When</td><td align="right">{{ b.date.strftime("%A %d %B %Y") }}, {{ b.slot }}</td></tr>
+  <tr><td>Group</td><td align="right">{{ b.guests.adults }} adults{% if b.guests.children %}, {{ b.guests.children }} children{% endif %}</td></tr>
+  <tr><td>To pay on arrival</td><td align="right"><b>{{ total }}</b></td></tr>
+</table>
+<p><a href="{{ site_url }}/account" style="display:inline-block;background:#ffc21a;color:#0c2b21;padding:12px 20px;font-weight:bold;text-decoration:none">View my booking</a></p>
+{% endblock %}

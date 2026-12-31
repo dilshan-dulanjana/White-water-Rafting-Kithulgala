@@ -1,32 +1,45 @@
-# ─────────────────────────────────────────────────────────────────────────────
-# PRODUCTION stack – lives on the VPS at /opt/kithulgala/docker-compose.yml
+# Production, on the server as /opt/kithulgala/docker-compose.yml. Nothing is built here:
+# GitHub Actions publishes images and asks deploy.sh to switch to one commit.
 #
-# Nothing is BUILT here. GitHub Actions builds each app, pushes the image to
-# GitHub Container Registry (ghcr.io), then SSHes in and runs
-#   docker compose pull <service> && docker compose up -d <service>
+#   Internet :443 -> caddy -> web:3000 | admin:3001 | api:8000 -> redis, MongoDB Atlas
 #
-# Traffic:  Internet ──443──▶ caddy ──▶ web:3000 | admin:3001 | api:8000
-# Only caddy publishes ports. Everything else is on the private "internal" network.
-# MongoDB = MongoDB Atlas (managed, backed up) – set MONGODB_URI in .env
-# ─────────────────────────────────────────────────────────────────────────────
+# Only Caddy is reachable from outside.
 name: kithulgala
 
-x-restart: &restart
+x-app: &app
   restart: unless-stopped
-
-x-logging: &logging
-  logging:
+  networks: [internal]
+  # A break-in finds no writable program files, no extra rights and no way to gain them.
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: &logging
     driver: json-file
-    options: { max-size: "10m", max-file: "3" }   # stop logs from filling the disk
+    options: { max-size: 10m, max-file: "3" }
+
+x-api: &api
+  <<: *app
+  image: ghcr.io/${GHCR_OWNER}/kithulgala-api:${API_TAG:-latest}
+  env_file: .env
+  environment: &api-env
+    ENVIRONMENT: production
+    RELEASE: ${API_TAG:-latest}
+    REDIS_URL: redis://redis:6379/0
+    WEB_REVALIDATE_URL: http://web:3000/api/revalidate
+  tmpfs: [/tmp]
+  volumes: ["uploads:/data/uploads"]
+  depends_on:
+    redis: { condition: service_healthy }
 
 services:
   caddy:
-    image: caddy:2-alpine
-    <<: [*restart, *logging]
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"          # HTTP/3
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    networks: [internal]
+    logging: *logging
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    ports: ["80:80", "443:443", "443:443/udp"]
     environment:
       WEB_DOMAIN: ${WEB_DOMAIN}
       ADMIN_DOMAIN: ${ADMIN_DOMAIN}
@@ -34,67 +47,95 @@ services:
       ACME_EMAIL: ${ACME_EMAIL}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data        # TLS certificates – keep this volume!
+      - caddy-data:/data # certificates: keep this volume
       - caddy-config:/config
-    depends_on: [web, admin, api]
-    networks: [internal]
 
   api:
-    image: ghcr.io/${GHCR_OWNER}/kithulgala-api:${API_TAG:-latest}
-    <<: [*restart, *logging]
-    env_file: .env
+    <<: *api
+    mem_limit: 512m
     environment:
-      ENVIRONMENT: production
-      REDIS_URL: redis://redis:6379/0
-      WEB_REVALIDATE_URL: http://web:3000/api/revalidate   # internal Docker DNS
-    depends_on:
-      redis: { condition: service_healthy }
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/healthz').status==200 else 1)"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-    networks: [internal]
+      <<: *api-env
+      # Only Caddy can reach this port, so its word on the visitor's address is trusted (rate limits need it).
+      FORWARDED_ALLOW_IPS: "*"
 
   worker:
-    image: ghcr.io/${GHCR_OWNER}/kithulgala-api:${API_TAG:-latest}
-    <<: [*restart, *logging]
-    env_file: .env
-    environment:
-      ENVIRONMENT: production
-      REDIS_URL: redis://redis:6379/0
-    command: celery -A app.worker.celery_app worker --beat --loglevel=info
-    depends_on:
-      redis: { condition: service_healthy }
-    networks: [internal]
+    <<: *api
+    mem_limit: 384m
+    command: celery -A app.worker.celery_app worker --concurrency 2 --loglevel info
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d celery@$$HOSTNAME -t 8"]
+      interval: 60s
+      timeout: 20s
+      start_period: 30s
+      retries: 3
+
+  beat: # exactly one, or reminders would be sent twice
+    <<: *api
+    mem_limit: 192m
+    command: celery -A app.worker.celery_app beat --schedule /tmp/beat --pidfile= --loglevel info
+    healthcheck: { disable: true }
 
   redis:
+    <<: *app
     image: redis:7-alpine
-    <<: [*restart, *logging]
-    command: redis-server --appendonly yes
-    volumes: [redis-data:/data]
+    user: redis
+    mem_limit: 128m
+    command: redis-server --appendonly yes --maxmemory 96mb --maxmemory-policy noeviction
+    volumes: ["redis-data:/data"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 3s
       retries: 5
-    networks: [internal]
 
   web:
+    <<: *app
     image: ghcr.io/${GHCR_OWNER}/kithulgala-web:${WEB_TAG:-latest}
-    <<: [*restart, *logging]
+    mem_limit: 512m
     environment:
-      API_INTERNAL_URL: http://api:8000/api/v1   # server-side fetches stay inside Docker
+      RELEASE: ${WEB_TAG:-latest}
+      SITE_URL: https://${WEB_DOMAIN}
+      API_INTERNAL_URL: http://api:8000/api/v1
       REVALIDATE_SECRET: ${REVALIDATE_SECRET}
-      NEXT_PUBLIC_SITE_URL: https://${WEB_DOMAIN}
-    depends_on: [api]
-    networks: [internal]
+    tmpfs: [/tmp, "/app/.next/cache:uid=1001,gid=1001,size=256m"]
 
   admin:
+    <<: *app
     image: ghcr.io/${GHCR_OWNER}/kithulgala-admin:${ADMIN_TAG:-latest}
-    <<: [*restart, *logging]
-    depends_on: [api]
-    networks: [internal]
+    mem_limit: 256m
+    environment:
+      RELEASE: ${ADMIN_TAG:-latest}
+    tmpfs: [/tmp, "/app/.next/cache:uid=1001,gid=1001,size=32m"]
+
+  # Optional: docker compose --profile monitoring up -d
+  # Then, from your computer: ssh -L 3002:127.0.0.1:3002 you@server  and open http://localhost:3002
+  prometheus:
+    <<: *app
+    profiles: [monitoring]
+    image: prom/prometheus:v3.17.0
+    mem_limit: 256m
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=15d"]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+
+  grafana:
+    <<: *app
+    profiles: [monitoring]
+    image: grafana/grafana:13.4.1
+    mem_limit: 384m
+    ports: ["127.0.0.1:3002:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    tmpfs: [/tmp]
+    volumes:
+      - ./monitoring/grafana/provisioning.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+      - ./monitoring/grafana/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
+      - ./monitoring/grafana/api.json:/var/lib/grafana-dashboards/api.json:ro
+      - grafana-data:/var/lib/grafana
 
 networks:
   internal:
@@ -103,3 +144,6 @@ volumes:
   caddy-data:
   caddy-config:
   redis-data:
+  uploads:
+  prometheus-data:
+  grafana-data:

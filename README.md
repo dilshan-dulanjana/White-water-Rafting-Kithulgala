@@ -1,81 +1,47 @@
-# Kithulgala Rafting – Web Platform
+# Kithulgala White Water Rafting
 
-## Stack
-- **API**: FastAPI (Python 3.12) · MongoDB + Beanie ODM · Redis + Celery
-- **Frontend**: Next.js 15 (App Router) · TypeScript · Tailwind CSS
-- **Auth**: Argon2id · JWT · TOTP MFA
-- **Media**: Cloudinary · YouTube embeds
-- **Email**: Pluggable adapter (console / Resend / SES)
-- **WhatsApp**: click-to-chat + Cloud API adapter
+The booking platform of a rafting center on the Kelani River, Sri Lanka. Guests choose a trip on their phone, sign in, and return to exactly the trip they chose. Staff confirm bookings and edit the whole website from theirs.
 
-## Quick Start (Development)
-
-### Prerequisites
-- Docker Desktop
-- Node.js 20+, pnpm
-- Python 3.12+, uv
-
-### 1. Clone and configure
-```bash
-git clone <repo-url>
-cd kithulgala-rafting
-cp .env.example .env
-# Edit .env – fill in your secrets
-```
-
-### 2. Start all services
-```bash
-docker compose up --build
-```
-
-| Service | URL |
-|---|---|
-| Public website | http://localhost:3000 |
-| Admin dashboard | http://localhost:3001 |
-| API docs (Swagger) | http://localhost:8000/api/docs |
-| Email catcher | http://localhost:8025 |
-
-### 3. Run API tests locally
-```bash
-cd apps/api
-uv venv .venv
-uv pip install -e ".[dev]"
-.venv/Scripts/pytest      # Windows
-.venv/bin/pytest          # Mac/Linux
-```
-
-## Project Structure
-
-```
-apps/api/           FastAPI backend
-apps/web/           Next.js public site (TODO)
-apps/admin/         Next.js admin dashboard (TODO)
-docs/               Implementation brief, SRS, TDD, ADRs
-.github/workflows/  CI/CD pipelines
-```
-
-## Task List
-
-| ID | Branch | Status |
+| Repository | What it is | Local address |
 |---|---|---|
-| T0 – Repo & tooling | feat/t0-repo-tooling | ✅ In progress |
-| T1 – Data models & DB init | feat/t1-models | ✅ Done |
-| T2 – Auth (login, MFA, JWT) | feat/t2-auth | ⬜ Next |
-| T3 – Packages & Categories CRUD | feat/t3-packages | ⬜ |
-| T4 – Availability & Slot Inventory | feat/t4-availability | ⬜ |
-| T5 – Booking flow & OTP | feat/t5-bookings | ✅ Core done |
-| T6 – Media (Cloudinary) | feat/t6-media | ⬜ |
-| T7 – Events & Promo Codes | feat/t7-events | ⬜ |
-| T8 – CMS (Posts, FAQs, Reviews) | feat/t8-cms | ⬜ |
-| T9 – Admin CRUD APIs | feat/t9-admin | ⬜ |
-| T10 – Next.js public site | feat/t10-web | ⬜ |
-| T11 – Next.js admin dashboard | feat/t11-admin | ⬜ |
-| T12 – SEO (JSON-LD, sitemap) | feat/t12-seo | ⬜ |
+| this one | API, background jobs, and everything needed to run and host the platform | http://localhost:8000/api/docs |
+| `kithulgala-rafting-frontend` | Public website | http://localhost:3000 |
+| `kithulgala-rafting-admin` | Staff app, installable on a phone | http://localhost:3001 |
 
-## Contributing / AI Agent Rules
+FastAPI, MongoDB, Redis and Celery. Next.js 16 and Tailwind CSS. Docker, GitHub Actions, Caddy, Prometheus and Grafana.
 
-See [AGENTS.md](./AGENTS.md).
+## Run it
 
-## License
-Proprietary – all rights reserved.
+You need Docker, with the three repositories side by side in one folder.
 
+```bash
+cp .env.example .env
+docker compose up -d --build --wait
+docker compose exec api python -m app.scripts.create_admin --email you@example.com --name "Your Name"
+```
+
+An empty database gets starter packages, activities, questions and photos once. **Their prices and texts are placeholders.** Every email the platform sends appears at http://localhost:8025.
+
+## Check it
+
+```bash
+docker compose up -d mongo
+cd apps/api
+uv sync
+uv run pytest -n auto --cov          # against a real MongoDB
+uv run ruff check app && uv run mypy app && uv run bandit -c pyproject.toml -q -r app
+bash ../../deploy/tests/deploy_test.sh   # the release script, including rollback
+```
+
+Each app's repository has its own unit tests and phone-sized browser tests (`npm test`, `npm run test:e2e`).
+
+## Read more
+
+- [Architecture](docs/ARCHITECTURE.md): how it fits together, and why
+- [Security](docs/SECURITY.md): what is protected, and how
+- [Hosting and CI/CD](docs/DEVOPS_GUIDE.md): from an empty server to automatic releases
+- [API contract](docs/API_CONTRACT.md): what the apps agree on
+
+`docs/IMPLEMENTATION_BRIEF.md` and `docs/TDD.md` are the original plans, kept as history.
+
+Proprietary. All rights reserved.

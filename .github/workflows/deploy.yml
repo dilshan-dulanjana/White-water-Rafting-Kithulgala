@@ -1,58 +1,67 @@
-name: Deploy API (CD)
+name: Deploy
 
-# Runs automatically on every push to main, or manually via the "Run workflow" button in GitHub.
 on:
   push:
-    branches: ["main"]
+    branches: [main]
   workflow_dispatch:
 
-# Grant GITHUB_TOKEN permission to push container images to GitHub Container Registry (ghcr.io).
 permissions:
   contents: read
-  packages: write
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false # never stop a release half way
 
 jobs:
-  # Step 1: Build and push the Docker image to GHCR.
-  build-and-push:
-    name: Build & Push API Image
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+  ci:
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
 
-      - name: Log in to GitHub Container Registry (GHCR)
-        uses: docker/login-action@v3
+  publish:
+    name: Publish image
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: { contents: read, packages: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push Docker image (tagged with commit SHA + latest)
-        uses: docker/build-push-action@v6
+      - name: Lower-case the owner, as image names require
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/kithulgala-api" >> "$GITHUB_ENV"
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ./apps/api
-          file: ./apps/api/Dockerfile
           push: true
           tags: |
-            ghcr.io/${{ github.repository_owner }}/kithulgala-api:${{ github.sha }}
-            ghcr.io/${{ github.repository_owner }}/kithulgala-api:latest
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:latest
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha
 
-  # Step 2: SSH into your VPS and pull + restart the api and worker containers.
   deploy:
-    name: Deploy to Production VPS
-    needs: build-and-push
+    name: Release to the server
+    needs: publish
+    # Until a server exists, images are still published. Set the variable DEPLOY_ENABLED to true to release.
+    if: vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: production
     steps:
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          script: |
-            set -e
-            cd /opt/kithulgala
-            docker compose pull api worker
-            docker compose up -d api worker
-            docker image prune -f
+      - name: Ask the server to switch to this commit
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }} # pinned, so an impostor server is refused
+          TARGET: ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id && chmod 600 ~/.ssh/id
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # The key can only run deploy.sh on the server, whatever is sent here.
+          ssh -i ~/.ssh/id -o BatchMode=yes -o StrictHostKeyChecking=yes "$TARGET" "api $GITHUB_SHA"

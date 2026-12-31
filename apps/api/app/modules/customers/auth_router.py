@@ -1,37 +1,70 @@
-"""Customer authentication router – sign up, sign in, profile, and customer booking history."""
+"""Customer accounts: sign-up, sign-in, password reset, profile and own bookings."""
+
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+import datetime as dt
 from typing import Any
 
-import jwt
 from beanie import PydanticObjectId
-from fastapi import APIRouter, Depends, Header, Request, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
+from pymongo.errors import DuplicateKeyError
 
 from app.core.config import settings
-from app.core.errors import ConflictError, UnauthorizedError
-from app.core.rate_limit import rate_limit
-from app.core.security import create_access_token, decode_access_token, hash_password, verify_password
-from app.modules.bookings.models import Booking
-from app.modules.customers.models import Customer
+from app.core.deps import get_or_404
+from app.core.errors import ConflictError, NotFoundError, UnauthorizedError, UnprocessableError
+from app.core.rate_limit import enforce, rate_limit
+from app.core.security import create_token, generate_token, hash_password, hash_token, verify_password
+from app.core.time import utcnow
+from app.modules.audit.service import log_action
+from app.modules.auth import lockout, sessions
+from app.modules.bookings import service as bookings
+from app.modules.bookings.models import Booking, BookingStatus
+from app.modules.bookings.schemas import Phone
+from app.modules.bookings.serializers import customer_booking
+from app.modules.content.models import Review
+from app.modules.customers.deps import get_current_customer
+from app.modules.customers.models import Customer, PasswordReset
+from app.worker import tasks
+from app.worker.queue import enqueue
 
-router = APIRouter(prefix="/customer-auth", tags=["customer-auth"])
-_auth_limiter = rate_limit("15 per minute")
+router = APIRouter(prefix="/customer-auth", tags=["customer"], dependencies=[Depends(sessions.verify_origin)])
+RESET_VALID_FOR = dt.timedelta(minutes=30)
 
 
-class CustomerRegisterIn(BaseModel):
+class RegisterIn(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     email: EmailStr
-    phone: str = Field(min_length=7, max_length=25)
-    password: str = Field(min_length=6, max_length=128)
-    country: str = "Sri Lanka"
-    is_local: bool = True
+    phone: Phone
+    password: str = Field(min_length=8, max_length=128)
+    country: str = Field(default="", max_length=80)
+    is_local: bool = False
 
 
-class CustomerLoginIn(BaseModel):
+class LoginIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
+
+
+class ProfileIn(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    phone: Phone | None = None
+    country: str | None = Field(default=None, max_length=80)
+    is_local: bool | None = None
+
+
+class ForgotIn(BaseModel):
+    email: EmailStr
+
+
+class ResetIn(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class ReviewIn(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    comment: str = Field(min_length=10, max_length=1000)
 
 
 def _customer_out(c: Customer) -> dict[str, Any]:
@@ -46,140 +79,165 @@ def _customer_out(c: Customer) -> dict[str, Any]:
     }
 
 
-def _create_customer_token(c: Customer) -> str:
-    # 7-day customer session token (distinct from admin tokens via type="customer")
-    payload = {
-        "sub": str(c.id),
-        "type": "customer",
-        "email": str(c.email),
-        "exp": datetime.now(UTC) + timedelta(days=7),
-        "iat": datetime.now(UTC),
+def _token_out(c: Customer) -> dict[str, Any]:
+    return {
+        "access_token": create_token(str(c.id), "customer"),
+        "token_type": "bearer",
+        "expires_in": settings.ACCESS_TOKEN_MINUTES * 60,
+        "customer": _customer_out(c),
     }
-    return jwt.encode(payload, settings.JWT_ACCESS_SECRET, algorithm="HS256")
 
 
-async def get_current_customer(
-    authorization: str | None = Header(default=None),
-) -> Customer:
-    if not authorization or not authorization.startswith("Bearer "):
-        raise UnauthorizedError("Please sign in to make a booking")
-    token = authorization.removeprefix("Bearer ").strip()
+@router.post(
+    "/register",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit("customer-register", "10 per 10 minutes"))],
+)
+async def register(payload: RegisterIn, request: Request, response: Response) -> dict[str, Any]:
+    email = str(payload.email).lower()
+    # Includes old records without a password: claiming one must go through the reset email,
+    # otherwise anyone could read that person's bookings by registering their address.
+    taken = ConflictError("This email already has an account. Sign in, or reset your password.")
+    if await Customer.find_one(Customer.email == email):
+        raise taken
+    customer = Customer(
+        **payload.model_dump(exclude={"password", "email"}),
+        email=email,
+        password_hash=await hash_password(payload.password),
+    )
     try:
-        payload = decode_access_token(token)
-    except jwt.ExpiredSignatureError as exc:
-        raise UnauthorizedError("Session expired. Please sign in again.") from exc
-    except jwt.PyJWTError as exc:
-        raise UnauthorizedError("Invalid session token") from exc
-
-    if payload.get("type") != "customer":
-        raise UnauthorizedError("Invalid customer token")
-    sub = payload.get("sub")
-    if not sub or not PydanticObjectId.is_valid(str(sub)):
-        raise UnauthorizedError("Invalid token subject")
-
-    customer = await Customer.get(PydanticObjectId(str(sub)))
-    if customer is None:
-        raise UnauthorizedError("Customer account not found")
-    return customer
-
-
-@router.post("/register", status_code=status.HTTP_201_CREATED)
-async def register_customer(
-    payload: CustomerRegisterIn,
-    request: Request,
-    _: None = Depends(_auth_limiter),
-) -> dict[str, Any]:
-    email = str(payload.email).lower()
-    existing = await Customer.find_one(Customer.email == email)
-    if existing and existing.password_hash:
-        raise ConflictError("An account with this email already exists. Please sign in.")
-
-    pw_hash = hash_password(payload.password)
-    now = datetime.now(UTC)
-    if existing:
-        # Upgrade a legacy guest record into a full signed-in customer account
-        existing.name = payload.name
-        existing.phone = payload.phone
-        existing.whatsapp = payload.phone
-        existing.country = payload.country
-        existing.is_local = payload.is_local
-        existing.password_hash = pw_hash
-        existing.updated_at = now
-        await existing.save()
-        customer = existing
-    else:
-        customer = Customer(
-            name=payload.name,
-            email=email,
-            phone=payload.phone,
-            whatsapp=payload.phone,
-            country=payload.country,
-            is_local=payload.is_local,
-            password_hash=pw_hash,
-        )
         await customer.insert()
-
-    token = _create_customer_token(customer)
-    return {
-        "access_token": token,
-        "token_type": "bearer",
-        "customer": _customer_out(customer),
-    }
+    except DuplicateKeyError as exc:
+        raise taken from exc
+    await sessions.start(request, response, "customer", str(customer.id))
+    return _token_out(customer)
 
 
-@router.post("/login")
-async def login_customer(
-    payload: CustomerLoginIn,
-    request: Request,
-    _: None = Depends(_auth_limiter),
-) -> dict[str, Any]:
+@router.post("/login", dependencies=[Depends(rate_limit("customer-login", "15 per minute"))])
+async def login(payload: LoginIn, request: Request, response: Response) -> dict[str, Any]:
+    customer = await Customer.find_one(Customer.email == str(payload.email).lower())
+    lockout.ensure_not_locked(customer)
+    stored = customer.password_hash if customer else None
+    if not await verify_password(payload.password, stored) or customer is None:
+        if customer:
+            await lockout.record_failure(customer)
+        raise UnauthorizedError("Wrong email or password")
+    await lockout.record_success(customer)
+    await sessions.start(request, response, "customer", str(customer.id))
+    return _token_out(customer)
+
+
+@router.post("/refresh", dependencies=[Depends(rate_limit("customer-refresh", "60 per minute"))])
+async def refresh(request: Request, response: Response) -> dict[str, Any]:
+    customer = await Customer.get(PydanticObjectId(await sessions.rotate(request, response, "customer")))
+    if customer is None:
+        raise UnauthorizedError("Sign in again")
+    return _token_out(customer)
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(request: Request, response: Response) -> None:
+    await sessions.end(request, response, "customer")
+
+
+@router.post(
+    "/forgot-password",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(rate_limit("forgot", "5 per 10 minutes"))],
+)
+async def forgot_password(payload: ForgotIn) -> dict[str, str]:
     email = str(payload.email).lower()
+    await enforce("forgot-email", "3 per hour", email)
     customer = await Customer.find_one(Customer.email == email)
-    if customer is None or not customer.password_hash:
-        raise UnauthorizedError("Invalid email or password")
-    if not verify_password(payload.password, customer.password_hash):
-        raise UnauthorizedError("Invalid email or password")
+    if customer:
+        raw = generate_token(32)
+        await PasswordReset.find(PasswordReset.customer_id == str(customer.id)).delete()
+        await PasswordReset(
+            customer_id=str(customer.id), token_hash=hash_token(raw), expires_at=utcnow() + RESET_VALID_FOR
+        ).insert()
+        await enqueue(tasks.send_password_reset, email, customer.name, raw)
+    # Same answer either way: does not reveal who has an account.
+    return {"detail": "If that email has an account, a reset link is on its way."}
 
-    token = _create_customer_token(customer)
-    return {
-        "access_token": token,
-        "token_type": "bearer",
-        "customer": _customer_out(customer),
-    }
+
+@router.post("/reset-password", dependencies=[Depends(rate_limit("reset", "10 per 10 minutes"))])
+async def reset_password(payload: ResetIn, request: Request, response: Response) -> dict[str, Any]:
+    # Delete-and-return makes the link single use even under parallel requests.
+    doc = await PasswordReset.get_pymongo_collection().find_one_and_delete({"token_hash": hash_token(payload.token)})
+    invalid = UnprocessableError("This reset link has expired. Request a new one.")
+    if doc is None or doc["expires_at"] < utcnow():
+        raise invalid
+    customer = await Customer.get(PydanticObjectId(doc["customer_id"]))
+    if customer is None:
+        raise invalid
+    customer.password_hash = await hash_password(payload.password)
+    customer.failed_logins, customer.locked_until = 0, None
+    customer.updated_at = utcnow()
+    await customer.save()
+    await sessions.revoke_all("customer", str(customer.id))
+    await log_action("RESET_PASSWORD", "customer", str(customer.id), str(customer.id), "customer")
+    await sessions.start(request, response, "customer", str(customer.id))
+    return _token_out(customer)
 
 
 @router.get("/me")
-async def get_customer_me(
-    customer: Customer = Depends(get_current_customer),
-) -> dict[str, Any]:
+async def me(customer: Customer = Depends(get_current_customer)) -> dict[str, Any]:
     return _customer_out(customer)
 
 
+@router.patch("/me")
+async def update_me(payload: ProfileIn, customer: Customer = Depends(get_current_customer)) -> dict[str, Any]:
+    changes = payload.model_dump(exclude_unset=True, exclude_none=True)
+    await customer.set({**changes, "updated_at": utcnow()})
+    return _customer_out(customer)
+
+
+# ── Own bookings ──────────────────────────────────────────────────────────────
+async def _own_booking(booking_id: str, customer: Customer) -> Booking:
+    booking = await get_or_404(Booking, booking_id, "Booking")
+    if booking.customer_id != str(customer.id):
+        raise NotFoundError("Booking not found")  # 404, not 403: do not confirm it exists
+    return booking
+
+
 @router.get("/bookings")
-async def get_my_bookings(
-    customer: Customer = Depends(get_current_customer),
-) -> list[dict[str, Any]]:
-    bookings = (
-        await Booking.find(Booking.customer_id == str(customer.id))
-        .sort("-created_at")
-        .to_list()
+async def my_bookings(customer: Customer = Depends(get_current_customer)) -> list[dict[str, Any]]:
+    query = Booking.find(Booking.customer_id == str(customer.id)).sort("-created_at").limit(100)
+    return [customer_booking(b) for b in await query.to_list()]
+
+
+@router.get("/bookings/{booking_id}")
+async def my_booking(booking_id: str, customer: Customer = Depends(get_current_customer)) -> dict[str, Any]:
+    return customer_booking(await _own_booking(booking_id, customer))
+
+
+@router.post("/bookings/{booking_id}/cancel")
+async def cancel_my_booking(booking_id: str, customer: Customer = Depends(get_current_customer)) -> dict[str, Any]:
+    booking = await _own_booking(booking_id, customer)
+    return customer_booking(await bookings.cancel_by_customer(booking, customer))
+
+
+@router.post("/bookings/{booking_id}/review", status_code=status.HTTP_201_CREATED)
+async def review_my_trip(
+    booking_id: str, payload: ReviewIn, customer: Customer = Depends(get_current_customer)
+) -> dict[str, Any]:
+    booking = await _own_booking(booking_id, customer)
+    if booking.status != BookingStatus.COMPLETED:
+        raise ConflictError("You can review a trip after it is completed")
+    review = Review(
+        customer_name=customer.name,
+        country=customer.country,
+        rating=payload.rating,
+        comment=payload.comment,
+        package_id=booking.package_id or None,
+        booking_id=str(booking.id),
+        is_verified=True,
+        is_featured=False,  # staff choose what appears on the site
+        source="booking",
     )
-    return [
-        {
-            "id": str(b.id),
-            "reference": b.reference,
-            "date": b.date.isoformat(),
-            "slot": b.slot,
-            "activities": b.activities,
-            "package_id": b.package_id,
-            "guests": b.guests,
-            "price_snapshot": b.price_snapshot,
-            "status": b.status.value,
-            "payment_status": b.payment_status.value,
-            "payment_method": b.payment_method,
-            "paid_amount": b.paid_amount,
-            "notes": b.notes,
-            "created_at": b.created_at.isoformat(),
-        }
-        for b in bookings
-    ]
+    try:
+        await review.insert()
+    except DuplicateKeyError as exc:
+        raise ConflictError("You have already reviewed this trip") from exc
+    await booking.set({Booking.review_id: str(review.id)})
+    return customer_booking(booking)

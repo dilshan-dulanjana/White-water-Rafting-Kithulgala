@@ -1,75 +1,65 @@
-"""Admin site settings router – singleton get/update."""
+"""Site settings editing (Admin and Super Admin)."""
+
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from app.core.deps import ADMIN_ROLES, require_roles, trigger_revalidation
+from app.core.time import utcnow
+from app.core.validators import SafeUrl, SlotTime
 from app.modules.audit.service import log_action
-from app.modules.settings.router import get_or_create_settings
+from app.modules.settings.router import serialize_settings
+from app.modules.settings.service import get_site_settings
 from app.modules.users.models import User
 
 router = APIRouter(prefix="/settings", tags=["admin-settings"])
 
 
 class SettingsUpdateIn(BaseModel):
-    whatsapp_number: str | None = None
-    phone_number: str | None = None
-    email: str | None = None
-    address: str | None = None
-    google_maps_url: str | None = None
-    facebook_url: str | None = None
-    instagram_url: str | None = None
-    youtube_channel_url: str | None = None
-    tripadvisor_url: str | None = None
-    seo_title: str | None = None
-    seo_description: str | None = None
-    seo_keywords: str | None = None
-    default_currency: str | None = None
-    fx_rates: dict[str, float] | None = None
-    auto_approve_after_verify: bool | None = None
+    whatsapp_number: str | None = Field(default=None, max_length=30)
+    phone_number: str | None = Field(default=None, max_length=30)
+    email: EmailStr | None = None
+    address: str | None = Field(default=None, max_length=300)
+    google_maps_url: SafeUrl | None = None
+    facebook_url: SafeUrl | None = None
+    instagram_url: SafeUrl | None = None
+    youtube_channel_url: SafeUrl | None = None
+    tripadvisor_url: SafeUrl | None = None
+    seo_title: str | None = Field(default=None, max_length=120)
+    seo_description: str | None = Field(default=None, max_length=320)
+    seo_keywords: str | None = Field(default=None, max_length=400)
+    time_slots: list[SlotTime] | None = Field(default=None, min_length=1, max_length=12)
+    groups_per_slot: int | None = Field(default=None, ge=1, le=50)
+    min_notice_hours: int | None = Field(default=None, ge=0, le=168)
+    cancellation_hours: int | None = Field(default=None, ge=0, le=336)
+    fx_rates: dict[str, Annotated[float, Field(gt=0)]] | None = None
 
-
-def _serialize_admin_settings(s: Any) -> dict[str, Any]:
-    return {
-        "whatsapp_number": s.whatsapp_number,
-        "phone_number": s.phone_number,
-        "email": s.email,
-        "address": s.address,
-        "google_maps_url": s.google_maps_url,
-        "facebook_url": s.facebook_url,
-        "instagram_url": s.instagram_url,
-        "youtube_channel_url": s.youtube_channel_url,
-        "tripadvisor_url": s.tripadvisor_url,
-        "seo_title": s.seo_title,
-        "seo_description": s.seo_description,
-        "seo_keywords": s.seo_keywords,
-        "default_currency": s.default_currency,
-        "fx_rates": s.fx_rates,
-        "auto_approve_after_verify": s.auto_approve_after_verify,
-        "updated_at": s.updated_at.isoformat(),
-    }
+    @field_validator("time_slots")
+    @classmethod
+    def _sorted_unique(cls, v: list[str] | None) -> list[str] | None:
+        return sorted(set(v)) if v else v
 
 
 @router.get("")
 async def admin_get_settings(user: User = Depends(require_roles(*ADMIN_ROLES))) -> dict[str, Any]:
-    s = await get_or_create_settings()
-    return _serialize_admin_settings(s)
+    return serialize_settings(await get_site_settings())
 
 
 @router.put("")
 async def admin_update_settings(
-    payload: SettingsUpdateIn,
-    user: User = Depends(require_roles(*ADMIN_ROLES)),
+    payload: SettingsUpdateIn, user: User = Depends(require_roles(*ADMIN_ROLES))
 ) -> dict[str, Any]:
-    s = await get_or_create_settings()
-    for k, v in payload.model_dump(exclude_unset=True).items():
-        setattr(s, k, v)
-    s.updated_at = datetime.now(UTC)
+    s = await get_site_settings()
+    changes = payload.model_dump(exclude_unset=True, exclude_none=True)
+    for field, value in changes.items():
+        setattr(s, field, value)
+    s.updated_at = utcnow()
     await s.save()
-    await log_action("UPDATE_SETTINGS", "settings", str(s.id), str(user.id), "admin")
-    trigger_revalidation(["content"])
-    return _serialize_admin_settings(s)
+    await log_action(
+        "UPDATE_SETTINGS", "settings", str(s.id), str(user.id), "admin", metadata={"fields": sorted(changes)}
+    )
+    trigger_revalidation()
+    return serialize_settings(s)

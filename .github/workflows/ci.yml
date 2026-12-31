@@ -1,82 +1,107 @@
 name: CI
 
 on:
-  push:
-    branches: ["main", "feat/**"]
   pull_request:
-    branches: ["main"]
+  push:
+    branches: ["feat/**", "fix/**"]
+  workflow_call: # deploy.yml runs these same checks before every release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  api-lint-test:
-    name: API – Lint, Type-check & Test
+  quality:
+    name: Lint, types and dependency audit
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults: { run: { working-directory: apps/api } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with: { enable-cache: true, cache-dependency-glob: apps/api/uv.lock }
+      - run: uv sync --frozen
+      - run: uv run ruff check app
+      - run: uv run ruff format --check app
+      - run: uv run mypy app
+      - run: uv run bandit -c pyproject.toml -q -r app
+      # One accepted advisory, explained in docs/SECURITY.md. Any other one still fails the build.
+      - run: uv run pip-audit --ignore-vuln CVE-2026-137940
 
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     services:
       mongo:
         image: mongo:7
         ports: ["27017:27017"]
         options: >-
-          --health-cmd "mongosh --eval \"db.adminCommand('ping')\""
-          --health-interval 10s --health-timeout 5s --health-retries 5
-      redis:
-        image: redis:7-alpine
-        ports: ["6379:6379"]
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s --health-timeout 3s --health-retries 5
-
-    defaults:
-      run:
-        working-directory: apps/api
-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1})'"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults: { run: { working-directory: apps/api } }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with: { enable-cache: true, cache-dependency-glob: apps/api/uv.lock }
+      - run: uv sync --frozen
+      - run: uv run pytest -n auto --cov --cov-report=term --cov-report=xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: coverage, path: apps/api/coverage.xml, if-no-files-found: ignore }
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install uv
-        run: pip install uv==0.4.30
-
-      - name: Create venv and install deps
-        run: uv venv .venv && uv pip install --no-cache -e ".[dev]"
-
-      - name: Run ruff (lint)
-        run: .venv/bin/ruff check app/
-
-      - name: Run mypy (type-check)
-        run: .venv/bin/mypy app/
-
-      - name: Run bandit (security)
-        run: .venv/bin/bandit -r app/ -ll
-
-      - name: Run pytest with coverage
-        env:
-          MONGODB_URI: mongodb://localhost:27017
-          REDIS_URL: redis://localhost:6379/0
-          JWT_ACCESS_SECRET: ci_access_secret_32_chars_long_!!
-          JWT_REFRESH_SECRET: ci_refresh_secret_32_chars_long_!
-          OTP_PEPPER: ci_otp_pepper_secret_32_chars_long!
-          FIELD_ENCRYPTION_KEY: "01234567890123456789012345678901"
-          CLOUDINARY_CLOUD_NAME: demo
-          CLOUDINARY_API_KEY: "123"
-          CLOUDINARY_API_SECRET: abc
-          REVALIDATE_SECRET: ci_revalidate_secret_32_chars_long!
-        run: .venv/bin/pytest --cov=app --cov-report=term-missing
-
-  security:
-    name: Dependency Audit
+  deploy-files:
+    name: Check deployment files
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: apps/api
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install pip-audit uv
-      - run: uv pip install --no-cache -e . && pip-audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: shellcheck deploy/*.sh deploy/tests/*.sh
+      - run: bash deploy/tests/deploy_test.sh
+      - run: cp .env.example .env && docker compose config --quiet
+      - run: |
+          cp deploy/.env.production.example deploy/.env
+          docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env --profile monitoring config --quiet
+      - run: |
+          docker run --rm -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            -e WEB_DOMAIN=www.example.com -e ADMIN_DOMAIN=admin.example.com -e API_DOMAIN=api.example.com -e ACME_EMAIL=ops@example.com \
+            caddy:2.11.9-alpine caddy validate --config /etc/caddy/Caddyfile
+      - run: docker run --rm --entrypoint promtool -v "$PWD/deploy/monitoring:/m:ro" prom/prometheus:v3.17.0 check rules /m/alerts.yml
 
+  secrets:
+    name: No secrets in git history
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - run: docker run --rm -v "$PWD:/repo:ro" zricethezav/gitleaks:v8.30.1 git /repo --redact --no-banner
+
+  image:
+    name: Build and scan image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./apps/api
+          load: true
+          tags: app:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Fail on known, fixable, serious vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: app:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"

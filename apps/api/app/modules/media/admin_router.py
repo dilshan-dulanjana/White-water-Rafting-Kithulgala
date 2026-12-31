@@ -1,149 +1,112 @@
-"""Admin media router – upload via Cloudinary, register external URL, patch & delete."""
+"""Photo library management."""
+
 from __future__ import annotations
 
-from typing import Any
+import logging
+from typing import Any, Literal
 
-import httpx
-from beanie import PydanticObjectId
-from fastapi import Response, APIRouter, Depends, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
-from app.adapters.media.cloudinary import CloudinaryMediaAdapter
-from app.core.deps import CONTENT_ROLES, require_roles, trigger_revalidation
-from app.core.errors import AppError, NotFoundError
+from app.adapters.media.factory import adapter_for, get_media_adapter
+from app.core.deps import CONTENT_ROLES, get_or_404, require_roles, trigger_revalidation
+from app.core.errors import AppError
+from app.core.validators import SafeUrl
+from app.modules.audit.service import log_action
+from app.modules.media.images import normalise
 from app.modules.media.models import Media
 from app.modules.media.router import serialize_media
 from app.modules.users.models import User
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/media", tags=["admin-media"])
+editor = require_roles(*CONTENT_ROLES)
 
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+Folder = Literal["gallery", "packages", "activities", "events", "hero", "blog", "general"]
 
 
 class MediaUrlIn(BaseModel):
-    url: str = Field(min_length=5, max_length=2000)
-    alt: str = ""
-    caption: str = ""
-    folder: str = "gallery"
+    url: SafeUrl = Field(min_length=1)
+    alt: str = Field(default="", max_length=200)
+    caption: str = Field(default="", max_length=300)
+    folder: Folder = "gallery"
     order: int = 0
 
 
 class MediaPatch(BaseModel):
-    alt: str | None = None
-    caption: str | None = None
-    folder: str | None = None
+    alt: str | None = Field(default=None, max_length=200)
+    caption: str | None = Field(default=None, max_length=300)
+    folder: Folder | None = None
     order: int | None = None
 
 
+async def _done(action: str, media_id: str, user: User) -> None:
+    await log_action(action, "media", media_id, str(user.id), "admin")
+    trigger_revalidation()
+
+
 @router.get("")
-async def admin_list_media(
-    folder: str | None = Query(default=None),
-    user: User = Depends(require_roles(*CONTENT_ROLES)),
-) -> list[dict[str, Any]]:
+async def list_media(folder: Folder | None = Query(default=None), user: User = Depends(editor)) -> list[dict[str, Any]]:
     query = Media.find(Media.folder == folder) if folder else Media.find_all()
-    items = await query.sort("+order", "-created_at").to_list()
-    return [serialize_media(m) for m in items]
+    return [serialize_media(m) for m in await query.sort("+order", "-created_at").to_list()]
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
-async def admin_upload_media(
+async def upload(
     file: UploadFile = File(...),
-    alt: str = Form(default=""),
-    caption: str = Form(default=""),
-    folder: str = Form(default="gallery"),
-    user: User = Depends(require_roles(*CONTENT_ROLES)),
+    alt: str = Form(default="", max_length=200),
+    caption: str = Form(default="", max_length=300),
+    folder: Folder = Form(default="gallery"),
+    user: User = Depends(editor),
 ) -> dict[str, Any]:
-    if not (file.content_type or "").startswith("image/"):
-        raise AppError("Only image files are allowed", status.HTTP_400_BAD_REQUEST)
-    content = await file.read()
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(content) > MAX_UPLOAD_BYTES:
-        raise AppError("Image exceeds 10 MB limit", status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
-
-    adapter = CloudinaryMediaAdapter()
-    signed = adapter.sign_upload(folder=f"kithulgala/{folder}")
-    upload_url = f"https://api.cloudinary.com/v1_1/{signed.cloud_name}/image/upload"
-    async with httpx.AsyncClient(timeout=30) as client:
-        res = await client.post(
-            upload_url,
-            data={
-                "api_key": signed.api_key,
-                "timestamp": str(signed.timestamp),
-                "signature": signed.signature,
-                "folder": signed.folder,
-            },
-            files={"file": (file.filename or "upload.jpg", content, file.content_type)},
-        )
-    if res.status_code >= 400:
-        raise AppError("Cloudinary upload failed – check credentials or use URL upload", 502)
-
-    body = res.json()
+        raise AppError("This photo is over 10 MB. Choose a smaller one.", 413)
+    webp, width, height = await run_in_threadpool(normalise, content)
+    stored = await get_media_adapter().store(webp, folder, width, height)
     media = Media(
-        cloudinary_id=body.get("public_id", ""),
-        url=body["secure_url"],
-        width=int(body.get("width", 0)),
-        height=int(body.get("height", 0)),
-        format=str(body.get("format", "")),
-        alt=alt or (file.filename or ""),
+        cloudinary_id=stored.provider_id,
+        url=stored.url,
+        width=stored.width,
+        height=stored.height,
+        format=stored.format,
+        alt=alt,
         caption=caption,
         folder=folder,
         uploaded_by=str(user.email),
     )
     await media.insert()
-    trigger_revalidation(["content"])
+    await _done("UPLOAD_MEDIA", str(media.id), user)
     return serialize_media(media)
 
 
 @router.post("/url", status_code=status.HTTP_201_CREATED)
-async def admin_register_media_url(
-    payload: MediaUrlIn,
-    user: User = Depends(require_roles(*CONTENT_ROLES)),
-) -> dict[str, Any]:
-    media = Media(
-        cloudinary_id="",
-        url=payload.url,
-        alt=payload.alt,
-        caption=payload.caption,
-        folder=payload.folder,
-        order=payload.order,
-        uploaded_by=str(user.email),
-    )
+async def add_by_url(payload: MediaUrlIn, user: User = Depends(editor)) -> dict[str, Any]:
+    media = Media(**payload.model_dump(), uploaded_by=str(user.email))
     await media.insert()
-    trigger_revalidation(["content"])
+    await _done("ADD_MEDIA_URL", str(media.id), user)
     return serialize_media(media)
 
 
 @router.patch("/{media_id}")
-async def admin_update_media(
-    media_id: str,
-    payload: MediaPatch,
-    user: User = Depends(require_roles(*CONTENT_ROLES)),
-) -> dict[str, Any]:
-    if not PydanticObjectId.is_valid(media_id):
-        raise NotFoundError("Media not found")
-    media = await Media.get(PydanticObjectId(media_id))
-    if media is None:
-        raise NotFoundError("Media not found")
-    for k, v in payload.model_dump(exclude_unset=True).items():
-        setattr(media, k, v)
+async def update_media(media_id: str, payload: MediaPatch, user: User = Depends(editor)) -> dict[str, Any]:
+    media = await get_or_404(Media, media_id, "Photo")
+    for field, value in payload.model_dump(exclude_unset=True, exclude_none=True).items():
+        setattr(media, field, value)
     await media.save()
-    trigger_revalidation(["content"])
+    await _done("UPDATE_MEDIA", media_id, user)
     return serialize_media(media)
 
 
-@router.delete("/{media_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response, response_model=None)
-async def admin_delete_media(
-    media_id: str,
-    user: User = Depends(require_roles(*CONTENT_ROLES)),
-) -> None:
-    if not PydanticObjectId.is_valid(media_id):
-        raise NotFoundError("Media not found")
-    media = await Media.get(PydanticObjectId(media_id))
-    if media is None:
-        raise NotFoundError("Media not found")
+@router.delete("/{media_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_media(media_id: str, user: User = Depends(editor)) -> None:
+    media = await get_or_404(Media, media_id, "Photo")
     if media.cloudinary_id:
         try:
-            await CloudinaryMediaAdapter().delete(media.cloudinary_id)
-        except Exception:  # noqa: BLE001, S110
-            pass
+            await adapter_for(media.cloudinary_id).delete(media.cloudinary_id)
+        except Exception:  # an orphaned file is harmless; a photo that cannot be removed is not
+            logger.exception("Could not delete stored file %s", media.cloudinary_id)
     await media.delete()
-    trigger_revalidation(["content"])
+    await _done("DELETE_MEDIA", media_id, user)

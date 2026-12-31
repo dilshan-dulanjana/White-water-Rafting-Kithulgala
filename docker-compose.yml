@@ -1,120 +1,100 @@
+# The whole platform on one computer:  cp .env.example .env && docker compose up -d --build
+# The two Next.js apps are sibling folders of this repository.
+# Ports can be moved (WEB_PORT, ADMIN_PORT, API_PORT) when something else uses them.
+
+x-api: &api
+  build:
+    context: ./apps/api
+  image: kithulgala-api:dev
+  restart: unless-stopped
+  env_file: .env
+  volumes:
+    - ./apps/api/app:/app/app:ro # edits on your computer reload the API
+    - uploads:/data/uploads
+  depends_on:
+    mongo: { condition: service_healthy }
+    redis: { condition: service_healthy }
+
+x-api-env: &api-env
+  # Development always uses these local containers, whatever .env says, so real data stays untouched.
+  ENVIRONMENT: development
+  MONGODB_URI: mongodb://mongo:27017
+  REDIS_URL: redis://redis:6379/0
+  SITE_URL: http://localhost:${WEB_PORT:-3000}
+  CORS_ORIGINS: http://localhost:${WEB_PORT:-3000},http://localhost:${ADMIN_PORT:-3001}
+  WEB_REVALIDATE_URL: http://web:3000/api/revalidate
+  EMAIL_PROVIDER: smtp # every email lands in Mailpit, never in a real inbox
+  SMTP_HOST: mailpit
+  SMTP_PORT: "1025"
+  MEDIA_PROVIDER: ${MEDIA_PROVIDER:-local}
+
 services:
-  # ── MongoDB ─────────────────────────────────────────────────────────────────
   mongo:
     image: mongo:7
     restart: unless-stopped
-    ports:
-      - "27017:27017"
-    volumes:
-      - mongo-data:/data/db
+    ports: ["127.0.0.1:${MONGO_PORT:-27017}:27017"]
+    volumes: ["mongo-data:/data/db"]
     healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ping:1}).ok"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 10
 
-  # ── Redis ────────────────────────────────────────────────────────────────────
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis-data:/data
+    ports: ["127.0.0.1:${REDIS_PORT:-6379}:6379"]
+    volumes: ["redis-data:/data"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 3s
       retries: 5
 
-  # ── API (FastAPI) ─────────────────────────────────────────────────────────
   api:
-    build:
-      context: ./apps/api
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    ports:
-      - "8000:8000"
-    env_file:
-      - .env
-    environment:
-      # Local dev always uses the local mongo:7 container so your cloud Atlas DB stays clean & untouched
-      MONGODB_URI: mongodb://mongo:27017
-      REDIS_URL: redis://redis:6379/0
-      WEB_REVALIDATE_URL: http://web:3000/api/revalidate
-    depends_on:
-      mongo:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    volumes:
-      - ./apps/api/app:/app/app  # hot-reload in dev (mount only app dir)
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    <<: *api
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+    environment: *api-env
+    # Starter content is loaded once, into an empty database only.
+    command: sh -c "python -m app.scripts.seed && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
 
-  # ── Celery Worker ─────────────────────────────────────────────────────────
   worker:
-    build:
-      context: ./apps/api
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    env_file:
-      - .env
-    environment:
-      # Local dev always uses the local mongo:7 container so your cloud Atlas DB stays clean & untouched
-      MONGODB_URI: mongodb://mongo:27017
-      REDIS_URL: redis://redis:6379/0
-      WEB_REVALIDATE_URL: http://web:3000/api/revalidate
-    depends_on:
-      mongo:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    command: celery -A app.worker.celery_app worker --beat --loglevel=info
+    <<: *api
+    environment: *api-env
+    command: celery -A app.worker.celery_app worker --beat --schedule /tmp/beat --concurrency 1 --loglevel info
+    healthcheck: { disable: true }
 
-  # ── Dev mail catcher (Mailpit) ────────────────────────────────────────────
-  mailpit:
-    image: axllent/mailpit:latest
+  mailpit: # every email the platform sends: http://localhost:8025
+    image: axllent/mailpit:v1.35.1
     restart: unless-stopped
-    ports:
-      - "8025:8025"   # Web UI
-      - "1025:1025"   # SMTP
+    ports: ["127.0.0.1:${MAILPIT_PORT:-8025}:8025"]
 
-  # ── Next.js public website (sibling folder) ───────────────────────────────
   web:
     build:
       context: ../kithulgala-rafting-frontend
-      dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
-        NEXT_PUBLIC_ADMIN_URL: http://localhost:3001
+        NEXT_PUBLIC_API_URL: http://localhost:${API_PORT:-8000}/api/v1
     restart: unless-stopped
-    ports:
-      - "3000:3000"
-    env_file:
-      - .env
+    ports: ["127.0.0.1:${WEB_PORT:-3000}:3000"]
     environment:
       API_INTERNAL_URL: http://api:8000/api/v1
-      NEXT_PUBLIC_SITE_URL: http://localhost:3000
+      SITE_URL: http://localhost:${WEB_PORT:-3000}
+      REVALIDATE_SECRET: ${REVALIDATE_SECRET:?copy .env.example to .env first}
     depends_on:
-      - api
+      api: { condition: service_healthy }
 
-  # ── Next.js admin dashboard PWA (sibling folder) ──────────────────────────
   admin:
     build:
       context: ../kithulgala-rafting-admin
-      dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
-        NEXT_PUBLIC_SITE_URL: http://localhost:3000
+        NEXT_PUBLIC_API_URL: http://localhost:${API_PORT:-8000}/api/v1
+        NEXT_PUBLIC_SITE_URL: http://localhost:${WEB_PORT:-3000}
     restart: unless-stopped
-    ports:
-      - "3001:3001"
-    environment:
-      PORT: "3001"
+    ports: ["127.0.0.1:${ADMIN_PORT:-3001}:3001"]
     depends_on:
-      - api
+      api: { condition: service_healthy }
 
 volumes:
   mongo-data:
   redis-data:
-
+  uploads:

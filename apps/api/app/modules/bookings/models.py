@@ -1,26 +1,38 @@
-"""
-Booking and EmailVerification Beanie Document models.
-"""
+"""Bookings and the atomic slot reservations behind them."""
+
 from __future__ import annotations
 
-from datetime import UTC, datetime, date
+import datetime as dt
 from enum import StrEnum
-from typing import Optional
+from typing import Annotated, Any
 
 from beanie import Document, Indexed
 from pydantic import Field
+from pymongo import IndexModel
 
 
 class BookingStatus(StrEnum):
-    DRAFT = "DRAFT"
-    EMAIL_PENDING = "EMAIL_PENDING"
     PENDING_APPROVAL = "PENDING_APPROVAL"
     CONFIRMED = "CONFIRMED"
     COMPLETED = "COMPLETED"
-    EXPIRED = "EXPIRED"
     REJECTED = "REJECTED"
     CANCELLED = "CANCELLED"
     NO_SHOW = "NO_SHOW"
+    EXPIRED = "EXPIRED"
+    # Only on records created by the retired guest-checkout flow:
+    DRAFT = "DRAFT"
+    EMAIL_PENDING = "EMAIL_PENDING"
+
+
+OCCUPYING = (BookingStatus.CONFIRMED, BookingStatus.COMPLETED)
+
+# The only legal moves. Anything else is a 409.
+TRANSITIONS: dict[BookingStatus, frozenset[BookingStatus]] = {
+    BookingStatus.PENDING_APPROVAL: frozenset(
+        {BookingStatus.CONFIRMED, BookingStatus.REJECTED, BookingStatus.CANCELLED, BookingStatus.EXPIRED}
+    ),
+    BookingStatus.CONFIRMED: frozenset({BookingStatus.COMPLETED, BookingStatus.CANCELLED, BookingStatus.NO_SHOW}),
+}
 
 
 class PaymentStatus(StrEnum):
@@ -31,57 +43,53 @@ class PaymentStatus(StrEnum):
 
 
 class Booking(Document):
-    reference: Indexed(str, unique=True)  # type: ignore[valid-type]  # e.g. KR-2024-001234
+    reference: Annotated[str, Indexed(unique=True)]
     package_id: str = ""
-    activities: list[dict] = Field(default_factory=list)  # [{activity_id, name, unit_price, currency, quantity, subtotal}]
+    package_title: str = ""
+    activities: list[dict[str, Any]] = Field(default_factory=list)
     customer_id: str
-    event_id: Optional[str] = None
-    promo_code: Optional[str] = None
-    date: date
-    slot: str  # e.g. "08:00"
-    guests: dict = Field(default_factory=dict)  # {adults: int, children: int, audience: str}
-    contact: dict = Field(default_factory=dict)  # {name, email, phone}
+    event_id: str | None = None
+    promo_code: str | None = None
+    date: dt.date
+    slot: str
+    guests: dict[str, Any] = Field(default_factory=dict)  # {adults, children, audience}
+    contact: dict[str, Any] = Field(default_factory=dict)  # {name, email, phone}
     notes: str = ""
-    # Server-computed price snapshot – never trust client prices
-    price_snapshot: dict = Field(default_factory=dict)  # {lines, subtotal, discount, total, currency}
+    price_snapshot: dict[str, Any] = Field(default_factory=dict)  # {lines, subtotal, discount, total, currency}
     status: BookingStatus = BookingStatus.PENDING_APPROVAL
-    email_verified: bool = False
-    verified_at: Optional[datetime] = None
+    status_reason: str = ""  # shown to the customer on rejection/cancellation
     payment_status: PaymentStatus = PaymentStatus.UNPAID
-    payment_method: str = "ON_SITE"  # ON_SITE_CASH | ON_SITE_CARD | BANK_TRANSFER | GATEWAY_PHASE2
-    paid_amount: int = 0  # minor units
-    paid_at: Optional[datetime] = None
+    payment_method: str = "ON_SITE"
+    paid_amount: int = 0
+    paid_at: dt.datetime | None = None
     paid_by: str = ""
     payment_notes: str = ""
-    source: dict = Field(default_factory=dict)  # {utm_source, utm_medium, utm_campaign}
-    hold_expires_at: Optional[datetime] = None
-    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    reminder_sent_at: dt.datetime | None = None
+    review_id: str | None = None
+    created_at: dt.datetime = Field(default_factory=lambda: dt.datetime.now(dt.UTC))
+    updated_at: dt.datetime = Field(default_factory=lambda: dt.datetime.now(dt.UTC))
 
     class Settings:
         name = "bookings"
         indexes = [
-            [("status", 1)],
-            [("date", 1)],
-            [("customer_id", 1)],
+            IndexModel([("status", 1), ("date", 1)], name="status_date"),
+            IndexModel([("date", 1), ("slot", 1)], name="date_slot"),
+            IndexModel([("customer_id", 1), ("created_at", -1)], name="customer_recent"),
         ]
 
 
-class EmailVerification(Document):
-    """
-    Single-use OTP for email address verification.
-    MongoDB TTL index on expires_at automatically deletes stale documents.
-    """
+class SlotReservation(Document):
+    """One seat in a departure. The unique index makes double-booking impossible even when
+    two admins confirm at the same instant: the second insert fails."""
+
+    date: dt.date
+    slot: str
+    seat: int
     booking_id: str
-    email: str
-    otp_hash: str  # HMAC-SHA256(otp, OTP_PEPPER)
-    expires_at: Indexed(datetime)  # type: ignore[valid-type]  # TTL 10 min
-    attempts: int = 0
-    last_resend_at: Optional[datetime] = None
-    resend_count: int = 0
-    used_at: Optional[datetime] = None
-    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     class Settings:
-        name = "email_verifications"
-
+        name = "slot_reservations"
+        indexes = [
+            IndexModel([("date", 1), ("slot", 1), ("seat", 1)], name="one_group_per_seat", unique=True),
+            IndexModel([("booking_id", 1)], name="one_seat_per_booking", unique=True),
+        ]

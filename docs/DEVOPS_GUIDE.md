@@ -1,142 +1,126 @@
-# DevOps & CI/CD Guide – Kithulgala Rafting Platform
+# Hosting and CI/CD
 
-This guide explains **how to host all three apps** (Landing Page, Mobile-First Admin PWA, and FastAPI Backend) and **how CI/CD works** step-by-step so you can build real DevOps skills while running production smoothly.
+## How a change reaches guests
 
----
-
-## 1. Architecture Overview
-
-```
-                    Internet (HTTPS :443)
-                             │
-                       ┌─────▼─────┐
-                       │   Caddy   │  (Auto-HTTPS via Let's Encrypt)
-                       └─────┬─────┘
-          ┌──────────────────┼──────────────────┐
-          │                  │                  │
-  www.yourdomain.com   admin.yourdomain.com   api.yourdomain.com
-          │                  │                  │
-    ┌─────▼─────┐      ┌─────▼─────┐      ┌─────▼─────┐
-    │  web:3000 │      │ admin:3001│      │  api:8000 │
-    │ (Next.js) │      │ (Next PWA)│      │ (FastAPI) │
-    └─────┬─────┘      └───────────┘      └──┬─────┬──┘
-          │                                  │     │
-          └────── internal revalidate ───────┘     │
-                                                   │
-                                     ┌─────────────┴─────────────┐
-                                     │                           │
-                               ┌─────▼─────┐              ┌──────▼──────┐
-                               │ Redis:6379│              │MongoDB Atlas│
-                               │  + Worker │              │  (Managed)  │
-                               └───────────┘              └─────────────┘
+```mermaid
+flowchart LR
+  pr[Pull request] --> ci[Checks]
+  ci --> main[Merge to main]
+  main --> again[Same checks]
+  again --> image[Image tagged with the commit]
+  image --> ssh[deploy.sh on the server]
+  ssh --> ok{Healthy?}
+  ok -- yes --> live[Live]
+  ok -- no --> back[Previous version again]
 ```
 
-### Why this architecture is great for learning & production
-- **Single VPS (~$5–$10/mo, e.g. Hetzner / DigitalOcean / Contabo)** runs all 3 containers + Caddy + Redis.
-- **MongoDB Atlas (Free M0 tier)** handles database hosting, TLS, and backups.
-- **Caddy** automatically obtains and renews free Let's Encrypt SSL certificates with zero manual certbot cron jobs.
-- **GitHub Container Registry (GHCR)** stores your versioned Docker images for free.
-- **Zero-build VPS**: Your VPS never compiles Node or Python. GitHub Actions builds the Docker images, pushes them to GHCR, and the VPS just pulls and restarts containers.
+- **Checks**: lint, types, tests, dependency audit, secrets in history, image build and vulnerability scan. In the two app repositories, browser tests also run on the whole stack.
+- **Images** are built once, named after the commit, and carry a list of their contents (SBOM) and proof of where they were built. The server never builds anything.
+- **deploy.sh** switches one service, waits for its health check, and goes back by itself if that fails. The job turns red either way.
 
----
+## 1. What you need
 
-## 2. Three Repositories (Clean Separation)
+- A server with Ubuntu 24.04 and at least 2 GB of memory (4 GB with monitoring)
+- A MongoDB Atlas database, and an account with an email provider such as Resend with your domain verified
+- One domain with three addresses pointing at the server: `www`, `admin` and `api`
 
-| Folder | Recommended GitHub Repo | Container Image |
+**All three must be on the same domain.** Browsers do not send the sign-in cookie between different domains, so `www.example.com` with `api.other.com` would sign people out on every reload.
+
+## 2. Prepare the server
+
+On your computer, create the key GitHub will use, and copy the files:
+
+```bash
+ssh-keygen -t ed25519 -N "" -C github -f kithulgala_deploy
+scp -r deploy root@SERVER:/root/
+ssh-keyscan -t ed25519 SERVER        # keep this output for step 3
+```
+
+On the server, as root:
+
+```bash
+DEPLOY_KEY="<contents of kithulgala_deploy.pub>" bash /root/deploy/bootstrap-vps.sh
+```
+
+This installs Docker, a firewall, automatic security updates and a nightly backup, turns off password sign-in, and limits GitHub's key to `deploy.sh`. It ends with a short list of what is left: fill in `/opt/kithulgala/.env`, and sign in to the image registry.
+
+## 3. Set up GitHub
+
+In **each** repository, under Settings, Secrets and variables, Actions:
+
+| Kind | Name | Value |
 |---|---|---|
-| `White-water-Rafting-Kithulgala` | `kithulgala-api` (or keep current name) | `ghcr.io/<you>/kithulgala-api` |
-| `kithulgala-rafting-frontend` | `kithulgala-web` | `ghcr.io/<you>/kithulgala-web` |
-| `kithulgala-rafting-admin` | `kithulgala-admin` | `ghcr.io/<you>/kithulgala-admin` |
+| Secret | `VPS_HOST` | the server's address |
+| Secret | `VPS_USER` | `deploy` |
+| Secret | `VPS_SSH_KEY` | contents of `kithulgala_deploy` |
+| Secret | `VPS_KNOWN_HOSTS` | the `ssh-keyscan` output |
+| Variable | `DEPLOY_ENABLED` | `true`, once the server is ready |
+| Variable, both apps | `NEXT_PUBLIC_API_URL` | `https://api.example.com/api/v1` |
+| Variable, admin only | `NEXT_PUBLIC_SITE_URL` | `https://www.example.com` |
+| Variable, both apps | `API_REPOSITORY` | `you/White-water-Rafting-Kithulgala`. **Without it the browser tests are skipped** |
+| Variable, admin only | `WEB_REPOSITORY` | `you/kithulgala-rafting-frontend` |
+| Secret, if the repositories are private | `STACK_READ_TOKEN` | a fine-grained token that can only read the contents of these repositories |
 
----
+Then, in each repository: protect `main` (require a pull request and the CI checks), and add yourself as a required reviewer on the `production` environment if you want to approve each release.
 
-## 3. One-Time VPS Setup (15 minutes)
+## 4. First release
 
-### Step A: Point DNS records to your VPS IP
-In your domain registrar (Cloudflare, Namecheap, etc.), add three `A` records pointing to your VPS public IP:
-- `www` → `<VPS_IP>`
-- `admin` → `<VPS_IP>`
-- `api` → `<VPS_IP>`
+Run the **Deploy** workflow for the API, then web, then admin. Then, on the server:
 
-### Step B: Bootstrap the VPS
-SSH into your Ubuntu 22.04/24.04 VPS as `root` and run the provided script:
-```bash
-bash deploy/bootstrap-vps.sh
-```
-This installs Docker, configures UFW firewall (only ports 22, 80, 443 open), enables `fail2ban` + unattended security updates, and creates a non-root `deploy` user.
-
-### Step C: Create an SSH key for GitHub Actions
-On your local machine:
-```bash
-ssh-keygen -t ed25519 -C "github-actions-kithulgala" -f ~/.ssh/kithulgala_deploy
-```
-- Copy `~/.ssh/kithulgala_deploy.pub` into `/home/deploy/.ssh/authorized_keys` on the VPS.
-- Save the private key (`~/.ssh/kithulgala_deploy`) as the GitHub Secret `VPS_SSH_KEY`.
-
-### Step D: Copy production config to `/opt/kithulgala` on the VPS
-```bash
-scp deploy/docker-compose.prod.yml deploy@<VPS_IP>:/opt/kithulgala/docker-compose.yml
-scp deploy/Caddyfile deploy@<VPS_IP>:/opt/kithulgala/Caddyfile
-scp deploy/.env.production.example deploy@<VPS_IP>:/opt/kithulgala/.env
-```
-SSH in as `deploy`, edit `/opt/kithulgala/.env` with real secrets (`openssl rand -base64 48`), and lock permissions:
-```bash
-chmod 600 /opt/kithulgala/.env
-```
-Log the VPS into GHCR (use a GitHub Personal Access Token with `read:packages` scope):
-```bash
-echo "<YOUR_GHCR_PAT>" | docker login ghcr.io -u <YOUR_GITHUB_USERNAME> --password-stdin
-```
-
----
-
-## 4. Configure GitHub Actions CI/CD (In All 3 Repos)
-
-Each repository already has two workflows under `.github/workflows/`:
-1. **`ci.yml`** (Continuous Integration) — Runs on every Pull Request and push. Checks types, linting, tests, and verifies the production build succeeds before merging.
-2. **`deploy.yml`** (Continuous Deployment) — Runs on push to `main` (or manual trigger). Builds the Docker image, pushes it to `ghcr.io` tagged with both the Git commit SHA and `latest`, then SSHes into the VPS to pull and restart that specific service.
-
-### Required GitHub Secrets (Settings → Secrets and variables → Actions → Secrets)
-Add these to all 3 repositories (or as Organization Secrets):
-- `VPS_HOST` — Your VPS IP address or hostname
-- `VPS_USER` — `deploy`
-- `VPS_SSH_KEY` — Contents of `~/.ssh/kithulgala_deploy` (private key)
-
-### Required GitHub Variables (Settings → Secrets and variables → Actions → Variables)
-- In **`kithulgala-rafting-frontend`** (web):
-  - `NEXT_PUBLIC_API_URL` = `https://api.yourdomain.com/api/v1`
-  - `NEXT_PUBLIC_ADMIN_URL` = `https://admin.yourdomain.com`
-- In **`kithulgala-rafting-admin`** (admin):
-  - `NEXT_PUBLIC_API_URL` = `https://api.yourdomain.com/api/v1`
-  - `NEXT_PUBLIC_SITE_URL` = `https://www.yourdomain.com`
-
-> **Why Variables instead of Secrets for `NEXT_PUBLIC_*`?** Because Next.js bakes `NEXT_PUBLIC_*` values into the browser JavaScript bundle at Docker build time. They are public URLs, not secrets.
-
----
-
-## 5. Create the First Admin User
-
-Once the API container is running on your VPS, run:
 ```bash
 cd /opt/kithulgala
-docker compose exec api python -m app.scripts.create_admin \
-  --email owner@yourdomain.com \
-  --name "Business Owner" \
-  --role SUPER_ADMIN
+alias dc='docker compose --env-file .env --env-file releases.env'
+dc up -d
+dc exec api python -m app.scripts.create_admin --email you@example.com --name "Your Name"
 ```
-It will prompt for a password (min 8 chars) and hash it with Argon2id in MongoDB.
 
----
+Sign in at the admin address, turn on your sign-in code, and create the Admin's account under Staff.
 
-## 6. Day-2 DevOps Skills to Practice
+## 5. Day to day
 
-1. **Instant Rollback**: Every deploy tags the image with its Git SHA (`ghcr.io/<you>/kithulgala-web:<sha>`). If a release breaks, set `WEB_TAG=<previous_sha>` in `/opt/kithulgala/.env` and run `docker compose up -d web`.
-2. **Viewing Live Logs**:
-   ```bash
-   docker compose logs -f --tail=100 api web admin caddy
-   ```
-3. **Health Checks**:
-   - `curl https://api.yourdomain.com/healthz` (liveness)
-   - `curl https://api.yourdomain.com/readyz` (verifies MongoDB connectivity)
-4. **Branch Protection**: In GitHub → Settings → Branches → Add rule for `main` → require status checks (`ci.yml`) to pass before merging PRs.
-5. **Uptime Monitoring**: Add free monitors on UptimeRobot or BetterStack pointing to `https://www.yourdomain.com` and `https://api.yourdomain.com/readyz`.
+| I want to | Command, in `/opt/kithulgala` |
+|---|---|
+| See what is running | `dc ps` and `cat releases.env` |
+| Read logs | `dc logs -f --tail 100 api worker` |
+| Follow one request | search the logs for its `X-Request-ID` |
+| Go back to an older version | `./deploy.sh web <commit SHA>` |
+| Change a setting | edit `.env`, then `dc up -d` |
+| Back up now | `./backup.sh` |
+| Use new files from `deploy/` | `scp` them again, rerun `bootstrap-vps.sh`, then `dc up -d` |
+
+**Restore a backup.** Try this once before you need it. It writes to a separate database, which you can compare before switching `MONGODB_DB_NAME`:
+
+```bash
+docker run --rm -i --env-file .env mongo:7 bash -c \
+  'mongorestore --uri="$MONGODB_URI" --archive --gzip --nsFrom "kithulgala.*" --nsTo "kithulgala_restored.*"' < backups/db-DATE.gz
+```
+
+Backups stay on the server for 14 days. Copy them somewhere else as well.
+
+## 6. Watching it
+
+- **Is it up?** Point a free uptime monitor at `https://www.example.com/api/health` and `https://api.example.com/readyz`. It works even when the server does not, so do this first.
+- **How is it doing?** `dc --profile monitoring up -d`, then `ssh -L 3002:127.0.0.1:3002 root@SERVER` and open http://localhost:3002 (user `admin`, password `GRAFANA_PASSWORD`). The dashboard shows traffic, errors and response times.
+- Alert rules are in `monitoring/alerts.yml`. To receive them, add a contact point in Grafana under Alerting.
+
+## 7. When it breaks
+
+| You see | Look at |
+|---|---|
+| The API does not start | `dc logs api`. It names each missing or unsafe setting |
+| Signed out on every reload | The three addresses are not on one domain, or `COOKIE_SECURE` is not `true` |
+| "Blocked by CORS" | `CORS_ORIGINS` must list the exact `https://` addresses of web and admin |
+| Edits do not show on the website | `REVALIDATE_SECRET` differs between API and web. Restart both after changing it |
+| No emails | `dc logs worker`, then the provider's own log, then the domain's SPF and DKIM records |
+| No certificate | DNS must point at the server, and ports 80 and 443 must be open |
+
+## 8. Talking about it in an interview
+
+Explain the choice and what it cost. Be ready to show each one in the code.
+
+- **Why Compose, not Kubernetes?** One server fits this traffic and budget. I would move when it needs several servers or releases with no pause. Health checks, stateless containers and settings from the environment are ready for that.
+- **How do you roll back?** Images are named by commit and never change. The script remembers the previous one and returns to it when the health check fails. There is an automated test for that case.
+- **What if someone steals your CI key?** On the server, SSH forces that key to one script, which accepts a service name and a commit SHA and nothing else.
+- **How do you trust third-party actions?** Pinned to a commit, since a tag can be moved. Job permissions are read-only unless a job needs more.
+- **How do you know it works?** Rules are tested against a real database, and the path from choosing a trip to signing in to booking is tested in a phone-sized browser.
+- **What would you improve?** Zero-downtime releases with two copies behind Caddy, the server described in Terraform, logs collected in one place, and backups sent off the server automatically.

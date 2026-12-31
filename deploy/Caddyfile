@@ -1,43 +1,38 @@
-# Caddy = reverse proxy + automatic HTTPS (Let's Encrypt). Domains come from env vars.
+# HTTPS certificates are requested and renewed automatically. Addresses come from .env.
 {
 	email {$ACME_EMAIL}
 }
 
-# Shared security headers
-(security) {
-	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-		X-Content-Type-Options "nosniff"
-		Referrer-Policy "strict-origin-when-cross-origin"
-		-Server
-	}
+(common) {
 	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+		-Via
+	}
 }
 
-# Public landing page
 {$WEB_DOMAIN} {
-	import security
+	import common
 	reverse_proxy web:3000
 }
 
-# Redirect bare domain -> www (remove if WEB_DOMAIN is the bare domain)
-# yourdomain.com {
-# 	redir https://{$WEB_DOMAIN}{uri} permanent
-# }
-
-# Admin dashboard (PWA)
 {$ADMIN_DOMAIN} {
-	import security
-	header X-Robots-Tag "noindex, nofollow"
-	header X-Frame-Options "DENY"
+	import common
 	reverse_proxy admin:3001
 }
 
-# Backend API
 {$API_DOMAIN} {
-	import security
+	import common
+	header X-Content-Type-Options "nosniff"
 	request_body {
 		max_size 12MB
 	}
-	reverse_proxy api:8000
+	# Measurements are for Prometheus, on the private network only.
+	handle /metrics* {
+		respond 404
+	}
+	handle {
+		reverse_proxy api:8000
+	}
 }

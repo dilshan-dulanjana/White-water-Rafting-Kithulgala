@@ -1,228 +1,162 @@
-"""Default landing-page CMS sections & Pydantic validators per section key."""
+"""Landing-page sections: one validated model per section, with its starter text as defaults.
+
+To add a section, add a model here, then render it on the site and list it in the admin editor.
+Starter text states only facts about the river and how booking works. Claims about the business
+(years, ratings, certificates) are for the Admin to add.
+"""
+
 from __future__ import annotations
 
-from copy import deepcopy
-from typing import Any, Literal
+from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-HeroIcon = Literal["users", "clock", "shield", "waves", "star", "award"]
-FeatureIcon = Literal["shield", "award", "clock", "users", "leaf", "zap", "waves", "star"]
+from app.core.validators import SafeUrl
 
 
-class HeroStat(BaseModel):
-    value: str = Field(max_length=32)
-    label: str = Field(max_length=60)
-    icon: HeroIcon = "waves"
-
-
-class HeroSectionData(BaseModel):
+class Section(BaseModel):
+    model_config = ConfigDict(extra="ignore")
     visible: bool = True
-    badge: str = "Sri Lanka's #1 Rafting Experience"
-    title_line1: str = "Ride the"
-    title_highlight: str = "Wild Rapids"
-    title_line3: str = "of Kithulgala"
-    subtitle: str = (
-        "Plunge into the thundering white waters of the Kelani River. "
-        "From family-friendly floats to heart-pumping extreme rapids — "
-        "your unforgettable Sri Lankan jungle adventure starts here."
+    title: str = Field(default="", max_length=120)
+    subtitle: str = Field(default="", max_length=500)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _join_old_titles(cls, raw: Any) -> Any:
+        """Sections saved by the first version split the title into coloured pieces."""
+        if isinstance(raw, dict):
+            old = [raw.get(k) for k in ("title_line1", "title_highlight", "title_line3")]
+            if any(old) and not raw.get("title"):
+                return {**raw, "title": " ".join(str(p) for p in old if p)}
+            if raw.get("highlight"):
+                return {**raw, "title": f"{raw.get('title', '')} {raw['highlight']}".strip()}
+        return raw
+
+
+class Item(BaseModel):
+    title: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=300)
+
+
+class HeroSection(Section):
+    title: str = Field(default="Raft the Kelani River at Kithulgala", max_length=120)
+    subtitle: str = Field(
+        default="Guided white water trips through the rainforest. Pick a time online and pay when you arrive.",
+        max_length=500,
     )
-    primary_cta_label: str = "Book Your Ride"
-    primary_cta_href: str = "/#booking"
-    secondary_cta_label: str = "View Packages"
-    secondary_cta_href: str = "/#packages"
-    background_image_url: str = ""
-    stats: list[HeroStat] = Field(default_factory=list, max_length=6)
+    primary_cta_label: str = Field(default="Book a trip", max_length=40)
+    primary_cta_href: SafeUrl = "/book"
+    secondary_cta_label: str = Field(default="See packages", max_length=40)
+    secondary_cta_href: SafeUrl = "/#packages"
+    background_image_url: SafeUrl = ""
+    mobile_image_url: SafeUrl = ""  # a tall photo for phones
+
+    @model_validator(mode="after")
+    def _old_booking_anchor(self) -> HeroSection:
+        if self.primary_cta_href == "/#booking":
+            self.primary_cta_href = "/book"
+        return self
 
 
-class SectionHeaderData(BaseModel):
-    visible: bool = True
-    eyebrow: str = ""
-    title: str = ""
-    highlight: str = ""
-    subtitle: str = ""
-
-
-class MiniStat(BaseModel):
-    value: str = Field(max_length=32)
-    label: str = Field(max_length=60)
-
-
-class AboutFeature(BaseModel):
-    icon: FeatureIcon = "shield"
-    title: str = Field(max_length=80)
-    description: str = Field(max_length=300)
-
-
-class AboutSectionData(SectionHeaderData):
-    paragraphs: list[str] = Field(default_factory=list)
-    mini_stats: list[MiniStat] = Field(default_factory=list)
-    features: list[AboutFeature] = Field(default_factory=list)
-
-
-class GallerySectionData(SectionHeaderData):
-    instagram_url: str = "https://instagram.com"
-
-
-class BookingSectionData(SectionHeaderData):
-    trust_badges: list[str] = Field(default_factory=list)
-
-
-class ContactSectionData(SectionHeaderData):
-    intro: str = ""
-
-
-class FooterSectionData(BaseModel):
-    visible: bool = True
-    tagline: str = (
-        "Sri Lanka's premier white water rafting experience on the legendary Kelani River. "
-        "Where every wave is a new adventure."
+class StepsSection(Section):
+    title: str = Field(default="From booking to the river", max_length=120)
+    steps: list[Item] = Field(
+        default_factory=lambda: [
+            Item(title="Choose your trip", description="Pick a package or activities, a date and a time."),
+            Item(title="We confirm by phone", description="We call or WhatsApp you to confirm your place."),
+            Item(
+                title="Meet us in Kithulgala",
+                description="Change, fit your life jacket and helmet, and hear the safety briefing.",
+            ),
+            Item(title="Raft, then pay", description="Pay at the center in cash or by card."),
+        ],
+        max_length=6,
     )
-    copyright: str = "Kithulgala Rafting Adventures. All rights reserved."
 
 
-SECTION_MODELS: dict[str, type[BaseModel]] = {
-    "hero": HeroSectionData,
-    "about": AboutSectionData,
-    "packages": SectionHeaderData,
-    "events": SectionHeaderData,
-    "gallery": GallerySectionData,
-    "reviews": SectionHeaderData,
-    "booking": BookingSectionData,
-    "faq": SectionHeaderData,
-    "blog": SectionHeaderData,
-    "contact": ContactSectionData,
-    "footer": FooterSectionData,
+class AboutSection(Section):
+    title: str = Field(default="Know before you go", max_length=120)
+    image_url: SafeUrl = ""
+    paragraphs: list[str] = Field(
+        default_factory=lambda: [
+            "Kithulgala sits on the Kelani River, in wet-zone rainforest between Colombo and the hill "
+            "country. The film The Bridge on the River Kwai was shot here."
+        ],
+        max_length=6,
+    )
+    features: list[Item] = Field(
+        default_factory=lambda: [
+            Item(title="Guides on every raft", description="A guide steers each raft and calls the strokes."),
+            Item(title="Gear included", description="Life jacket, helmet and paddle come with every trip."),
+            Item(
+                title="What to bring",
+                description="Clothes that can get wet, shoes that stay on, a towel and a dry change.",
+            ),
+        ],
+        max_length=8,
+    )
+
+
+class GallerySection(Section):
+    title: str = Field(default="On the river", max_length=120)
+
+
+class ActivitiesSection(Section):
+    title: str = Field(default="Activities", max_length=120)
+    subtitle: str = Field(default="Book one, or combine a few into a day.", max_length=500)
+
+
+class PackagesSection(Section):
+    title: str = Field(default="Rafting packages", max_length=120)
+    subtitle: str = Field(default="Ready-made trips, priced per person.", max_length=500)
+
+
+class EventsSection(Section):
+    title: str = Field(default="Events and offers", max_length=120)
+
+
+class ReviewsSection(Section):
+    title: str = Field(default="What guests say", max_length=120)
+
+
+class FaqSection(Section):
+    title: str = Field(default="Questions", max_length=120)
+
+
+class BlogSection(Section):
+    title: str = Field(default="Stories from the river", max_length=120)
+
+
+class ContactSection(Section):
+    title: str = Field(default="Find us", max_length=120)
+    subtitle: str = Field(default="Message us, call us, or open the map.", max_length=500)
+
+
+class FooterSection(Section):
+    tagline: str = Field(default="White water rafting on the Kelani River, Sri Lanka.", max_length=300)
+    copyright: str = Field(default="Kithulgala Rafting. All rights reserved.", max_length=200)
+
+
+SECTIONS: dict[str, type[Section]] = {
+    "hero": HeroSection,
+    "activities": ActivitiesSection,
+    "packages": PackagesSection,
+    "events": EventsSection,
+    "steps": StepsSection,
+    "about": AboutSection,
+    "gallery": GallerySection,
+    "reviews": ReviewsSection,
+    "faq": FaqSection,
+    "blog": BlogSection,
+    "contact": ContactSection,
+    "footer": FooterSection,
 }
 
 
-DEFAULT_SECTIONS: dict[str, dict[str, Any]] = {
-    "hero": {
-        "visible": True,
-        "badge": "Sri Lanka's #1 Rafting Experience",
-        "title_line1": "Ride the",
-        "title_highlight": "Wild Rapids",
-        "title_line3": "of Kithulgala",
-        "subtitle": (
-            "Plunge into the thundering white waters of the Kelani River. "
-            "From family-friendly floats to heart-pumping extreme rapids — "
-            "your unforgettable Sri Lankan jungle adventure starts here."
-        ),
-        "primary_cta_label": "Book Your Ride",
-        "primary_cta_href": "/#booking",
-        "secondary_cta_label": "View Packages",
-        "secondary_cta_href": "/#packages",
-        "background_image_url": "",
-        "stats": [
-            {"value": "5000+", "label": "Adventurers", "icon": "users"},
-            {"value": "15+", "label": "Years Experience", "icon": "clock"},
-            {"value": "100%", "label": "Safety Record", "icon": "shield"},
-            {"value": "4.9★", "label": "Guest Rating", "icon": "waves"},
-        ],
-    },
-    "about": {
-        "visible": True,
-        "eyebrow": "Why Kithulgala Rafting?",
-        "title": "15 Years of",
-        "highlight": "Wild Adventure",
-        "subtitle": "",
-        "paragraphs": [
-            "Nestled in the heart of Sri Lanka's rainforest, Kithulgala has been the backdrop for international kayak championships and thousands of unforgettable river adventures. The Kelani River offers everything from serene morning paddles to adrenaline-spiking grade 5 rapids.",
-            "Our team of local guides — born and raised by this river — bring an intimate knowledge of every bend, rock, and wave that makes Kithulgala Rafting your #1 choice in Sri Lanka.",
-        ],
-        "mini_stats": [
-            {"value": "5,000+", "label": "Happy Rafters"},
-            {"value": "15+", "label": "Years Running"},
-            {"value": "0", "label": "Accidents Ever"},
-        ],
-        "features": [
-            {"icon": "shield", "title": "Safety First", "description": "ISO-certified safety equipment, trained guides with wilderness first aid, and comprehensive pre-trip briefings."},
-            {"icon": "award", "title": "Expert Guides", "description": "Internationally certified guides who have navigated the Kelani River thousands of times."},
-            {"icon": "clock", "title": "Flexible Schedules", "description": "Morning, afternoon, and sunset departures every day of the year. Book online in minutes."},
-            {"icon": "users", "title": "All Group Sizes", "description": "Solo travelers, couples, families, and corporate groups (up to 100+ people)."},
-            {"icon": "leaf", "title": "Eco-Responsible", "description": "Zero waste policy on the river. We actively support local river conservation and reforestation."},
-            {"icon": "zap", "title": "Instant Booking", "description": "Real-time availability, instant email confirmation, and WhatsApp support 24/7."},
-        ],
-    },
-    "packages": {
-        "visible": True,
-        "eyebrow": "Our Adventures",
-        "title": "Choose Your",
-        "highlight": "Rapids",
-        "subtitle": "From gentle flows to thundering white water — we have the perfect rafting package for every adventurer.",
-    },
-    "events": {
-        "visible": True,
-        "eyebrow": "Special Offers",
-        "title": "Upcoming",
-        "highlight": "Events",
-        "subtitle": "Seasonal offers, monsoon festivals, and corporate adventure days.",
-    },
-    "gallery": {
-        "visible": True,
-        "eyebrow": "Photo Gallery",
-        "title": "Captured",
-        "highlight": "Moments",
-        "subtitle": "Every drop tells a story. Here are some of our favorite adventures.",
-        "instagram_url": "https://instagram.com",
-    },
-    "reviews": {
-        "visible": True,
-        "eyebrow": "What Adventurers Say",
-        "title": "Real Stories,",
-        "highlight": "Real Thrills",
-        "subtitle": "",
-    },
-    "booking": {
-        "visible": True,
-        "eyebrow": "Reserve Your Spot",
-        "title": "Book Your",
-        "highlight": "Adventure",
-        "subtitle": "Real-time availability. Instant email confirmation. No deposit required — pay on arrival.",
-        "trust_badges": [
-            "Secure Booking",
-            "Instant Email Confirmation",
-            "WhatsApp Support",
-            "Free Cancellation 48h+",
-        ],
-    },
-    "faq": {
-        "visible": True,
-        "eyebrow": "Got Questions?",
-        "title": "Frequently Asked",
-        "highlight": "Questions",
-        "subtitle": "",
-    },
-    "blog": {
-        "visible": True,
-        "eyebrow": "Adventure Stories",
-        "title": "From the",
-        "highlight": "River",
-        "subtitle": "",
-    },
-    "contact": {
-        "visible": True,
-        "eyebrow": "Get in Touch",
-        "title": "We're Here to",
-        "highlight": "Help",
-        "subtitle": "",
-        "intro": "Have questions about our packages? Need help planning your adventure? Reach out via WhatsApp for the fastest response, or send us a message below.",
-    },
-    "footer": {
-        "visible": True,
-        "tagline": "Sri Lanka's premier white water rafting experience on the legendary Kelani River. Where every wave is a new adventure.",
-        "copyright": "Kithulgala Rafting Adventures. All rights reserved.",
-    },
-}
-
-
-def validate_section_data(key: str, raw: dict[str, Any]) -> dict[str, Any]:
-    model_cls = SECTION_MODELS.get(key)
-    if model_cls is None:
-        raise KeyError(f"Unknown section key: {key}")
-    validated = model_cls.model_validate(raw)
-    return validated.model_dump()
-
-
-def get_default_section(key: str) -> dict[str, Any]:
-    return deepcopy(DEFAULT_SECTIONS[key])
+def load_section(key: str, saved: dict[str, Any] | None) -> dict[str, Any]:
+    """Saved data over defaults. Invalid old data falls back to defaults instead of breaking the page."""
+    model = SECTIONS[key]
+    try:
+        return model.model_validate(saved or {}).model_dump()
+    except ValueError:
+        return model().model_dump()

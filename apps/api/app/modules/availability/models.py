@@ -1,21 +1,21 @@
-"""BlockedSlot model – lets admin manually close a date or specific time slot."""
+"""Dates or departure times closed by staff."""
+
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+import datetime as dt
 
 from beanie import Document
 from pydantic import Field
+from pymongo import IndexModel
 
 
 class BlockedSlot(Document):
-    date: date
-    slot: str = "ALL"  # "ALL" blocks entire day, or specific slot e.g. "08:00"
+    date: dt.date
+    slot: str = "ALL"  # "ALL" closes the whole day
     reason: str = ""
     created_by: str = ""
-    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    created_at: dt.datetime = Field(default_factory=lambda: dt.datetime.now(dt.UTC))
 
     class Settings:
         name = "blocked_slots"
-        indexes = [
-            [("date", 1), ("slot", 1)],
-        ]
+        indexes = [IndexModel([("date", 1), ("slot", 1)], name="date_slot")]

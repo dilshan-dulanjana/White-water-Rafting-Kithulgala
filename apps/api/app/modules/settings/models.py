@@ -1,4 +1,5 @@
-"""SiteSettings singleton Beanie Document model."""
+"""Site settings singleton, edited from the admin app."""
+
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -8,42 +9,30 @@ from pydantic import Field
 
 
 class SiteSettings(Document):
-    """
-    Singleton collection – there should only be one document.
-    Staff edit this via the admin dashboard.
-    """
-    # Contact info
+    # Contact
     whatsapp_number: str = ""
     phone_number: str = ""
     email: str = ""
     address: str = ""
     google_maps_url: str = ""
-
-    # SEO overrides
+    # SEO
     seo_title: str = ""
     seo_description: str = ""
     seo_keywords: str = ""
-
-    # Business settings
-    auto_approve_after_verify: bool = False
-    slot_hold_minutes: int = 15
-    otp_expiry_minutes: int = 10
-    max_otp_attempts: int = 5
-    max_otp_resends: int = 3
-    otp_resend_cooldown_seconds: int = 60
-
-    # Currency
-    default_currency: str = "LKR"
-    fx_rates: dict = Field(default_factory=dict)  # {USD: 320, EUR: 350, ...}
-
-    # Social links
+    # Booking rules
+    time_slots: list[str] = Field(default_factory=lambda: ["08:00", "11:00", "14:00", "16:00"])
+    groups_per_slot: int = 1  # confirmed bookings that fit in one departure
+    min_notice_hours: int = 2
+    cancellation_hours: int = 48
+    fx_rates: dict[str, float] = Field(default_factory=lambda: {"USD": 300.0})
+    # Social
     facebook_url: str = ""
     instagram_url: str = ""
     youtube_channel_url: str = ""
     tripadvisor_url: str = ""
 
+    seed_version: int = 0  # set once starter content has been loaded
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     class Settings:
         name = "settings"
-

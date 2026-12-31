@@ -1,47 +1,42 @@
-"""
-Cloudinary media adapter – signs browser uploads and can delete assets.
-"""
+"""Cloudinary adapter (CDN delivery and off-server storage)."""
+
 from __future__ import annotations
 
 import hashlib
 import time
 
-from app.adapters.ports import MediaPort, SignedUploadParams
+import httpx
+
+from app.adapters.ports import MediaPort, StoredImage
 from app.core.config import settings
+from app.core.errors import AppError
+
+
+def _signed(params: dict[str, str]) -> dict[str, str]:
+    params = {**params, "timestamp": str(int(time.time()))}
+    to_sign = "&".join(f"{k}={params[k]}" for k in sorted(params)) + settings.CLOUDINARY_API_SECRET
+    # SHA-1 is what Cloudinary's API specifies for signatures.
+    signature = hashlib.sha1(to_sign.encode(), usedforsecurity=False).hexdigest()
+    return {**params, "api_key": settings.CLOUDINARY_API_KEY, "signature": signature}
 
 
 class CloudinaryMediaAdapter(MediaPort):
-    def sign_upload(self, folder: str) -> SignedUploadParams:
-        """
-        Returns signed parameters so the browser can upload directly to Cloudinary.
-        This keeps the API secret on the server – the browser never sees it.
-        """
-        ts = int(time.time())
-        params_to_sign = f"folder={folder}&timestamp={ts}{settings.CLOUDINARY_API_SECRET}"
-        signature = hashlib.sha1(params_to_sign.encode()).hexdigest()  # noqa: S324 – Cloudinary requires SHA1
-        return SignedUploadParams(
-            signature=signature,
-            timestamp=ts,
-            cloud_name=settings.CLOUDINARY_CLOUD_NAME,
-            api_key=settings.CLOUDINARY_API_KEY,
-            folder=folder,
-        )
+    @property
+    def _base(self) -> str:
+        return f"https://api.cloudinary.com/v1_1/{settings.CLOUDINARY_CLOUD_NAME}/image"
 
-    async def delete(self, cloudinary_id: str) -> None:
-        import httpx
-
-        ts = int(time.time())
-        params_to_sign = f"public_id={cloudinary_id}&timestamp={ts}{settings.CLOUDINARY_API_SECRET}"
-        signature = hashlib.sha1(params_to_sign.encode()).hexdigest()  # noqa: S324
-
-        async with httpx.AsyncClient(timeout=10) as client:
-            await client.post(
-                f"https://api.cloudinary.com/v1_1/{settings.CLOUDINARY_CLOUD_NAME}/image/destroy",
-                data={
-                    "public_id": cloudinary_id,
-                    "timestamp": str(ts),
-                    "api_key": settings.CLOUDINARY_API_KEY,
-                    "signature": signature,
-                },
+    async def store(self, content: bytes, folder: str, width: int, height: int) -> StoredImage:
+        async with httpx.AsyncClient(timeout=30) as client:
+            res = await client.post(
+                f"{self._base}/upload",
+                data=_signed({"folder": f"kithulgala/{folder}"}),
+                files={"file": ("upload.webp", content, "image/webp")},
             )
+        if res.status_code >= 400:
+            raise AppError("The photo service refused the upload. Check the Cloudinary keys.", 502)
+        body = res.json()
+        return StoredImage(body["secure_url"], body["public_id"], width, height, "webp")
 
+    async def delete(self, provider_id: str) -> None:
+        async with httpx.AsyncClient(timeout=10) as client:
+            await client.post(f"{self._base}/destroy", data=_signed({"public_id": provider_id}))

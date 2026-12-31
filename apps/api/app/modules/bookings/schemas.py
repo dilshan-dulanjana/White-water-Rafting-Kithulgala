@@ -1,89 +1,47 @@
-"""
-Pydantic v2 schemas for the bookings module.
-Input validation lives here; models.py defines the DB shape.
-"""
+"""Booking input. Prices never appear here: the server computes them."""
+
 from __future__ import annotations
 
-import re
-from datetime import date
-from typing import Optional
+import datetime as dt
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
+from app.core.validators import SlotTime
 
-_MONGO_OP_RE = re.compile(r"\$")
-
-
-def _no_mongo_operators(v: str) -> str:
-    """Reject any value that contains Mongo operator characters."""
-    if _MONGO_OP_RE.search(v):
-        raise ValueError("Invalid characters in input")
-    return v
+ObjectIdStr = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{24}$")]
+Phone = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\+?[0-9 ()-]{7,25}$")]
 
 
-class GuestsIn(BaseModel):
-    adults: int = Field(ge=0, le=50)
-    children: int = Field(ge=0, le=50)
+class QuoteIn(BaseModel):
+    date: dt.date
+    audience: Literal["LOCAL", "FOREIGN"]
+    adults: int = Field(ge=1, le=50)
+    children: int = Field(default=0, ge=0, le=50)
+    activity_ids: list[ObjectIdStr] = Field(default_factory=list, max_length=20)
+    package_id: ObjectIdStr | None = None
+    promo_code: Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, max_length=30)] | None = None
+
+    @model_validator(mode="after")
+    def _something_selected(self) -> Self:
+        if not self.activity_ids and not self.package_id:
+            raise ValueError("Choose at least one activity or package")
+        self.activity_ids = list(dict.fromkeys(self.activity_ids))  # a repeated id is charged once
+        return self
 
 
-class ContactIn(BaseModel):
-    name: str = Field(min_length=2, max_length=120)
-    email: EmailStr
-    phone: Optional[str] = Field(default=None, max_length=20)
-    country: Optional[str] = Field(default=None, max_length=80)
-
-    @field_validator("name", "phone", "country", mode="before")
-    @classmethod
-    def _strip_operators(cls, v: object) -> object:
-        if isinstance(v, str):
-            return _no_mongo_operators(v)
-        return v
+class CheckoutIn(QuoteIn):
+    slot: SlotTime
+    phone: Phone | None = None
+    notes: str = Field(default="", max_length=500)
 
 
-class BookingCreateIn(BaseModel):
-    package_slug: str = Field(min_length=1, max_length=120)
-    date: date
-    slot: str = Field(min_length=4, max_length=10)  # e.g. "08:00"
-    guests: dict = Field(default_factory=dict)
-    contact: dict = Field(default_factory=dict)
-    event_id: Optional[str] = None
-    promo_code: Optional[str] = Field(default=None, max_length=30)
-    source: Optional[dict] = None  # UTM params
-    captcha_token: str = Field(min_length=1)  # Cloudflare Turnstile token
-
-    @field_validator("package_slug", "slot", mode="before")
-    @classmethod
-    def _strip_operators(cls, v: object) -> object:
-        if isinstance(v, str):
-            return _no_mongo_operators(v)
-        return v
+class ReasonIn(BaseModel):
+    reason: str = Field(default="", max_length=300)
 
 
-class BookingVerifyIn(BaseModel):
-    otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
-
-
-class BookingPriceSnapshot(BaseModel):
-    lines: list[dict]
-    subtotal: int
-    discount: int
-    total: int
-    currency: str
-
-
-class BookingOut(BaseModel):
-    id: str
-    reference: str
-    package_id: str
-    date: date
-    slot: str
-    guests: dict
-    contact: dict
-    price_snapshot: dict
-    status: str
-    email_verified: bool
-    payment_status: str
-    created_at: str
-
-    model_config = {"from_attributes": True}
-
+class MarkPaidIn(BaseModel):
+    payment_method: Literal["ON_SITE_CASH", "ON_SITE_CARD", "BANK_TRANSFER"] = "ON_SITE_CASH"
+    paid_amount: int | None = Field(default=None, ge=0)  # minor units; defaults to the booking total
+    payment_notes: str = Field(default="", max_length=300)
+    mark_completed: bool = True
