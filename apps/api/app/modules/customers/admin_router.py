@@ -1,15 +1,16 @@
-"""Customer list for staff."""
+"""Customer list for staff, and removing a customer who asks for it."""
 
 from __future__ import annotations
 
 import re
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, status
 
-from app.core.deps import BOOKING_ROLES, require_roles
+from app.core.deps import BOOKING_ROLES, get_or_404, require_roles
+from app.modules.customers import service
 from app.modules.customers.models import Customer
-from app.modules.users.models import User
+from app.modules.users.models import User, UserRole
 
 router = APIRouter(prefix="/customers", tags=["admin-customers"])
 
@@ -39,3 +40,8 @@ async def list_customers(
         }
         for c in customers
     ]
+
+
+@router.delete("/{customer_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_customer(customer_id: str, user: User = Depends(require_roles(UserRole.SUPER_ADMIN))) -> None:
+    await service.delete_customer(await get_or_404(Customer, customer_id, "Customer"), user)

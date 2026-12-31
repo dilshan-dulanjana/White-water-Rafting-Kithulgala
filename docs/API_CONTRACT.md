@@ -48,6 +48,8 @@ Content (Super Admin, Admin, content editor): `/admin/{activities,packages,event
 
 Bookings (Super Admin, Admin, booking agent): `GET /admin/bookings` with `status, payment_status, q, date_from, date_to, page, page_size`, `/admin/bookings/calendar`, `/admin/customers`, `/admin/reports/summary` and `/admin/availability/blocked`.
 
+`DELETE /admin/customers/{id}` (Super Admin only) removes the account, sessions, reviews, contact details and notes. Bookings stay without a name, so reports still add up. It answers 409 while the customer has a request or a confirmed trip.
+
 | `POST /admin/bookings/{id}/…` | From | To |
 |---|---|---|
 | `confirm` | `PENDING_APPROVAL` | `CONFIRMED`, or 409 when the departure is full |
