@@ -14,7 +14,7 @@ ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
 COPY app ./app
 CMD ["pytest"]
 
-FROM python:3.12-slim-bookworm AS runtime
+FROM python:3.15-slim-bookworm AS runtime
 RUN addgroup --system --gid 10001 app \
  && adduser --system --uid 10001 --ingroup app --no-create-home app \
  && mkdir -p /data/uploads && chown -R app:app /data
