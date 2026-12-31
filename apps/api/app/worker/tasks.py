@@ -38,7 +38,7 @@ def _run(work: Callable[[], Awaitable[None]]) -> None:
 
 async def deliver_booking_email(booking_id: str, kind: emails.BookingEmail) -> None:
     booking = await Booking.get(booking_id)
-    if booking:
+    if booking and booking.contact.get("email"):  # empty once the customer has been deleted
         await get_email_adapter().send(emails.booking_email(booking, kind, await get_site_settings()))
 
 

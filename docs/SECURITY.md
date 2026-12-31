@@ -33,6 +33,14 @@
 - [ ] Publish a privacy notice: the platform stores names, emails, phone numbers and booking notes
 - [ ] Have someone who did not build it test it
 
+## When a customer asks to be deleted
+
+1. Check that the request really comes from them, for example by replying to the email address on the account
+2. Finish or cancel their open bookings
+3. In the staff app, sign in as Super Admin, open Customers and choose Delete
+
+Two things are not removed: backups, which expire after 14 days, and reasons typed when declining or cancelling, which stay in the activity log. Do not type personal details there. After restoring a backup, delete these customers again.
+
 ## If something leaks
 
 | Leaked | Do this |

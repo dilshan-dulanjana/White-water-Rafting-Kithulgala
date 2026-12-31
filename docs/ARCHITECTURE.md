@@ -64,5 +64,6 @@ stateDiagram-v2
 | Settings, activity log | yes | yes | | |
 | Manage editors and agents | yes | yes | | |
 | Manage Admins | yes | | | |
+| Delete a customer's details | yes | | | |
 
 Customers have separate accounts and separate tokens, which staff addresses do not accept.
