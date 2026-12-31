@@ -12,8 +12,18 @@
 	}
 }
 
+# SITE_MODE picks one of these two. Any other value stops Caddy, so a typing mistake cannot go unnoticed.
+(site_preview) {
+	header X-Robots-Tag "noindex, nofollow"
+}
+
+(site_live) {
+	header -X-Robots-Tag
+}
+
 {$WEB_DOMAIN} {
 	import common
+	import site_{$SITE_MODE:live}
 	reverse_proxy web:3000
 }
 

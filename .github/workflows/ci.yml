@@ -64,6 +64,7 @@ jobs:
         with: { persist-credentials: false }
       - run: shellcheck deploy/*.sh deploy/tests/*.sh
       - run: bash deploy/tests/deploy_test.sh
+      - run: bash deploy/tests/site_mode_test.sh
       - run: cp .env.example .env && docker compose config --quiet
       - run: |
           cp deploy/.env.production.example deploy/.env
